@@ -197,13 +197,20 @@ private fun Dashboard(onOpen: (String) -> Unit) {
                     if (l.title.isNotBlank() && l.state != State.SIGN_IN)
                         Text(l.title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (l.state == State.LIMIT) {
-                        if (l.resetAt > 0) Text(
-                            "Resets in ${countdown(l.resetAt - now)}  (${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(l.resetAt))})",
-                            fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.error
-                        ) else Text(
-                            "Limit hit ${countdown((now - l.limitSince).coerceAtLeast(0))} ago, reset time not shown by Claude",
-                            color = MaterialTheme.colorScheme.error
-                        )
+                        Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.errorContainer) {
+                            Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                                val c = MaterialTheme.colorScheme.onErrorContainer
+                                if (l.resetAt > 0) {
+                                    Text("Resets in", style = MaterialTheme.typography.labelLarge, color = c)
+                                    Text(countdown(l.resetAt - now), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold, color = c)
+                                    Text("at ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(l.resetAt))}", color = c)
+                                } else {
+                                    Text("Limit reached", style = MaterialTheme.typography.labelLarge, color = c)
+                                    Text(countdown((now - l.limitSince).coerceAtLeast(0)) + " ago", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold, color = c)
+                                    Text("Claude did not show a reset time", color = c)
+                                }
+                            }
+                        }
                     } else if (l.sessionResetAt > now) {
                         Text(
                             "Session resets in ${countdown(l.sessionResetAt - now)}" + if (l.usedPct >= 0) "  ·  ${l.usedPct}% used" else "",
@@ -348,64 +355,85 @@ private fun ComposeDialog(onDismiss: () -> Unit, onInsert: (String) -> Unit) {
 }
 
 @Composable
+private fun SectionCard(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Card(shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+        Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            content()
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 private fun ConfigDialog(id: String, onDismiss: () -> Unit) {
     val a = Hub.accounts.firstOrNull { it.id == id } ?: return
     var text by remember { mutableStateOf("") }
     var picked by remember { mutableStateOf<android.net.Uri?>(null) }
     var err by remember { mutableStateOf("") }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) picked = uri }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("${a.name}: alerts and automation") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Alarm when the session resets", fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(
+            Modifier.verticalScroll(rememberScrollState()).imePadding().navigationBarsPadding()
+                .padding(horizontal = 16.dp).padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Column(Modifier.padding(horizontal = 4.dp)) {
+                Text(a.name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold)
+                Text("Alerts and automation", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+
+            SectionCard("Alarm when the session resets") {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AlarmMode.values().forEach { m ->
                         FilterChip(
                             selected = a.alarm == m,
                             onClick = { Hub.edit(id) { it.copy(alarm = m) } },
-                            label = { Text(when (m) { AlarmMode.OFF -> "Off"; AlarmMode.ONCE -> "Once"; AlarmMode.EVERY -> "Every time" }) }
+                            label = { Text(when (m) { AlarmMode.OFF -> "Off"; AlarmMode.ONCE -> "Once"; AlarmMode.EVERY -> "Every time" }, Modifier.fillMaxWidth(), textAlign = androidx.compose.ui.text.style.TextAlign.Center) },
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
-                Text("Rings like a system alarm and shows over the lock screen. Once switches itself off after ringing.", style = MaterialTheme.typography.bodySmall)
+                Text("Rings like a system alarm and shows over the lock screen. Once switches itself off after ringing.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
 
-                HorizontalDivider()
-                Text("Prompt list", fontWeight = FontWeight.Bold)
-                Text("Saved on this phone until sent. When the session resets the first prompt is entered, then the next ones follow one after another.", style = MaterialTheme.typography.bodySmall)
+            SectionCard("Prompts after reset") {
+                Text("Saved on this phone until sent. When the session resets the first prompt is entered, then the rest follow one after another.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Press Send automatically")
-                        Text("Off: only the first prompt is typed in and you press Send.", style = MaterialTheme.typography.bodySmall)
+                        Text("Press Send automatically", fontWeight = FontWeight.SemiBold)
+                        Text("Off: only the first prompt is typed in and you press Send.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    Spacer(Modifier.width(12.dp))
                     Switch(a.resetSend, { Hub.edit(id) { a2 -> a2.copy(resetSend = it) } })
                 }
+                HorizontalDivider()
+                if (a.prompts.isEmpty()) Text("No prompts yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 a.prompts.forEachIndexed { i, p ->
-                    Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
-                        Row(Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+                        Row(Modifier.padding(start = 16.dp, top = 6.dp, bottom = 6.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text("${i + 1}. ${p.text.ifBlank { "(file only)" }}", maxLines = 3, overflow = TextOverflow.Ellipsis)
-                                if (p.fileName.isNotBlank()) Text("Attached: ${p.fileName}", style = MaterialTheme.typography.bodySmall)
+                                if (p.fileName.isNotBlank()) Text("Attached: ${p.fileName}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             IconButton({ Hub.removePrompt(id, p.id) }) { Icon(Icons.Default.Delete, "Delete") }
                         }
                     }
                 }
-                if (a.prompts.isEmpty()) Text("No prompts yet.", style = MaterialTheme.typography.bodySmall)
-                OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text("New prompt (e.g. continue)") }, minLines = 2)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton({ pick.launch(arrayOf("*/*")) }) {
-                        Text(picked?.lastPathSegment?.substringAfterLast('/')?.take(18) ?: "Attach file")
+                OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text("New prompt (e.g. continue)") }, minLines = 2, shape = RoundedCornerShape(20.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton({ pick.launch(arrayOf("*/*")) }, Modifier.weight(1f)) {
+                        Text(picked?.lastPathSegment?.substringAfterLast('/') ?: "Attach file", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Button({
                         err = if (Hub.addPrompt(id, text, picked)) "" else "Could not use that file (max 3 MB)."
                         if (err.isEmpty()) { text = ""; picked = null }
-                    }, enabled = text.isNotBlank() || picked != null) { Text("Add to list") }
+                    }, Modifier.weight(1f), enabled = text.isNotBlank() || picked != null) { Text("Add to list") }
                 }
                 if (err.isNotEmpty()) Text(err, color = MaterialTheme.colorScheme.error)
             }
-        },
-        confirmButton = { Button(onDismiss) { Text("Done") } }
-    )
+
+            Button(onDismiss, Modifier.fillMaxWidth().height(52.dp)) { Text("Done") }
+        }
+    }
 }

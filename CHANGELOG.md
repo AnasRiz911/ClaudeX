@@ -25,3 +25,7 @@
 - Prompt list per account (replaces the single text and file): add as many prompts as you like, each with an optional file. They stay on the device until sent. After a reset the first is entered; with auto-send on, the next follows each time Claude finishes answering.
 - Dashboard: when Claude shows no reset time, a timer counts up from when the limit was hit.
 - Existing single text and file are migrated into the list.
+
+## Android 1.1.1
+
+- UI: Automation is now a full-width bottom sheet with sectioned cards; limit timer on the dashboard is a clear highlighted block.
