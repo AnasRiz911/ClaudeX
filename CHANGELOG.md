@@ -29,3 +29,8 @@
 ## Android 1.1.1
 
 - UI: Automation is now a full-width bottom sheet with sectioned cards; limit timer on the dashboard is a clear highlighted block.
+
+## Android 1.1.2
+
+- Each account reopens the chat it was on after the app is closed, killed or updated, instead of the default Claude page.
+- Accounts and prompts are saved immediately and mirrored to a second file; Android backup is enabled so a reinstall can restore them.

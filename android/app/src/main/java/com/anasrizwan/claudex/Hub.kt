@@ -81,7 +81,8 @@ object Hub {
         started = true
         app = a
         prefs = a.getSharedPreferences("claudex", 0)
-        val arr = JSONArray(prefs.getString("accounts", "[]"))
+        val mirror = File(a.filesDir, "accounts.json")
+        val arr = JSONArray(prefs.getString("accounts", null) ?: runCatching { mirror.readText() }.getOrNull() ?: "[]")
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
             val id = o.getString("id")
@@ -138,7 +139,12 @@ object Hub {
                     .put("prompts", JSONArray().also { pa -> it.prompts.forEach { q -> pa.put(JSONObject().put("id", q.id).put("text", q.text).put("file", q.fileName).put("mime", q.fileMime)) } })
             )
         }
-        prefs.edit().putString("accounts", arr.toString()).putString("active", activeId).apply()
+        prefs.edit().putString("accounts", arr.toString()).putString("active", activeId).commit()
+        runCatching {
+            val tmp = File(app.filesDir, "accounts.json.tmp")
+            tmp.writeText(arr.toString())
+            tmp.renameTo(File(app.filesDir, "accounts.json"))
+        }
     }
 
     fun toggleMonitor(on: Boolean) {
@@ -200,6 +206,7 @@ object Hub {
     fun remove(id: String) {
         cancelAlarm(id)
         app.filesDir.listFiles()?.filter { it.name.startsWith("auto_$id") }?.forEach { it.delete() }
+        prefs.edit().remove("url_$id").apply()
         probes.remove(id)?.destroy()
         views.remove(id)?.let { w ->
             (w.parent as? ViewGroup)?.removeView(w)
@@ -224,7 +231,9 @@ object Hub {
         w.settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         w.isFocusable = true
         w.isFocusableInTouchMode = true
-        w.webViewClient = WebViewClient()
+        w.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(v: WebView, url: String) { rememberUrl(a.id, url) }
+        }
         w.webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(
                 v: WebView, cb: ValueCallback<Array<Uri>>, p: FileChooserParams
@@ -237,7 +246,7 @@ object Hub {
                 return true
             }
         }
-        w.loadUrl(HOME)
+        w.loadUrl(prefs.getString("url_${a.id}", null)?.takeIf { it.startsWith("https://claude.ai/") } ?: HOME)
         w
     }
 
@@ -274,6 +283,12 @@ ${JSONObject.quote(p.fileName)},${JSONObject.quote(p.fileMime)},'$b64')"""
         views[id]?.evaluateJavascript(js, null)
     }
 
+    /** Remembers where each account's chat was, so a restart reopens it instead of the default page. */
+    private fun rememberUrl(id: String, url: String) {
+        if (!url.startsWith("https://claude.ai/") || url.contains("/login") || url.contains("/logout")) return
+        if (prefs.getString("url_$id", null) != url) prefs.edit().putString("url_$id", url).apply()
+    }
+
     // ---------- polling ----------
 
     private val tick = object : Runnable {
@@ -299,6 +314,7 @@ ${JSONObject.quote(p.fileName)},${JSONObject.quote(p.fileMime)},'$b64')"""
             val now = System.currentTimeMillis()
             val prev = live[id] ?: Live()
             val limit = s.optString("limit")
+            rememberUrl(id, s.optString("url"))
             val state = when {
                 s.optString("url").isBlank() -> State.UNKNOWN
                 s.optBoolean("login") -> State.SIGN_IN
