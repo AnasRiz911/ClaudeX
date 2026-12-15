@@ -35,7 +35,13 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: gradle assembleRelease -PversionName=${{ steps.v.outputs.name }} -PversionCode=${{ steps.v.outputs.code }} --no-daemon
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle assembleRelease -PversionName=${{ steps.v.outputs.name }} -PversionCode=${{ steps.v.outputs.code }} --no-daemon 2>&1 | tee build.log || {
+            grep -E "^e: |error:|What went wrong|Could not|Execution failed" -A2 build.log | head -40 | while IFS= read -r l; do echo "::error::${l:0:400}"; done
+            exit 1
+          }
       - name: Name APK
         run: cp android/app/build/outputs/apk/release/app-release.apk ClaudeX-android-${{ steps.v.outputs.name }}.apk
       - uses: actions/upload-artifact@v4
