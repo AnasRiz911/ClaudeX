@@ -3,6 +3,9 @@ package com.anasrizwan.claudex
 import android.os.Build
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -82,16 +85,18 @@ fun App() {
 
     LaunchedEffect(Unit) { Hub.update = Updater.check() }
 
+    val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     Scaffold(
+        modifier = Modifier.imePadding(),
         bottomBar = {
-            NavigationBar {
+            if (!imeOpen) NavigationBar {
                 NavigationBarItem(tab == 0, { tab = 0 }, { Icon(Icons.Default.Home, null) }, label = { Text("Dashboard") })
                 NavigationBarItem(tab == 1, { tab = 1 }, { Icon(Icons.Default.AccountCircle, null) }, label = { Text("Claude") })
                 NavigationBarItem(tab == 2, { tab = 2 }, { Icon(Icons.Default.Settings, null) }, label = { Text("Settings") })
             }
         },
         floatingActionButton = {
-            if (tab == 0) ExtendedFloatingActionButton(
+            if (imeOpen) Unit else if (tab == 0) ExtendedFloatingActionButton(
                 onClick = { showAdd = true },
                 icon = { Icon(Icons.Default.Add, null) }, text = { Text("Add account") },
                 shape = RoundedCornerShape(24.dp)
@@ -159,6 +164,7 @@ private fun Dashboard(onOpen: (String) -> Unit) {
     val now by produceState(System.currentTimeMillis()) { while (true) { value = System.currentTimeMillis(); delay(1000) } }
     var rename by remember { mutableStateOf<Account?>(null) }
     var delete by remember { mutableStateOf<Account?>(null) }
+    var config by remember { mutableStateOf<Account?>(null) }
 
     if (Hub.accounts.isEmpty()) {
         Column(Modifier.fillMaxSize().padding(32.dp), Arrangement.Center, Alignment.CenterHorizontally) {
@@ -191,10 +197,17 @@ private fun Dashboard(onOpen: (String) -> Unit) {
                     if (l.title.isNotBlank() && l.state != State.SIGN_IN)
                         Text(l.title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (l.state == State.LIMIT) {
-                        Text(
-                            if (l.resetAt > 0) "Resets in ${countdown(l.resetAt - now)}  (${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(l.resetAt))})"
-                            else "Reset time not shown by Claude",
+                        if (l.resetAt > 0) Text(
+                            "Resets in ${countdown(l.resetAt - now)}  (${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(l.resetAt))})",
                             fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.error
+                        ) else Text(
+                            if (l.limitText.isNotBlank()) l.limitText.take(140) else "Limit reached, reset time not shown by Claude",
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    } else if (l.sessionResetAt > now) {
+                        Text(
+                            "Session resets in ${countdown(l.sessionResetAt - now)}" + if (l.usedPct >= 0) "  ·  ${l.usedPct}% used" else "",
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -203,6 +216,7 @@ private fun Dashboard(onOpen: (String) -> Unit) {
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                         FilledTonalButton({ onOpen(a.id) }, shape = RoundedCornerShape(20.dp)) { Text("Switch") }
+                        TextButton({ config = a }) { Text("Alerts") }
                         Spacer(Modifier.weight(1f))
                         IconButton({ rename = a }) { Icon(Icons.Default.Edit, "Rename") }
                         IconButton({ delete = a }) { Icon(Icons.Default.Delete, "Remove") }
@@ -211,6 +225,7 @@ private fun Dashboard(onOpen: (String) -> Unit) {
             }
         }
     }
+    config?.let { a -> ConfigDialog(a.id) { config = null } }
     rename?.let { a -> NameDialog("Rename account", a.name, "Save", { rename = null }) { Hub.rename(a.id, it); rename = null } }
     delete?.let { a ->
         AlertDialog(
@@ -246,7 +261,9 @@ private fun Browser(onBack: () -> Unit) {
                 if (w.parent !== fl) {
                     (w.parent as? ViewGroup)?.removeView(w)
                     fl.removeAllViews()
+                    Hub.attach(w, fl.context)
                     fl.addView(w, ViewGroup.LayoutParams(-1, -1))
+                    w.requestFocus()
                 }
             },
             modifier = Modifier.fillMaxSize()
@@ -327,5 +344,51 @@ private fun ComposeDialog(onDismiss: () -> Unit, onInsert: (String) -> Unit) {
         },
         confirmButton = { Button({ onInsert(v) }, enabled = v.isNotBlank()) { Text("Insert in chat") } },
         dismissButton = { TextButton(onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+private fun ConfigDialog(id: String, onDismiss: () -> Unit) {
+    val a = Hub.accounts.firstOrNull { it.id == id } ?: return
+    var text by remember { mutableStateOf(a.resetText) }
+    var err by remember { mutableStateOf("") }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) err = if (Hub.setResetFile(id, uri)) "" else "Could not use that file (max 3 MB)."
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("${a.name}: alerts and automation") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Alarm when the session resets", fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AlarmMode.values().forEach { m ->
+                        FilterChip(
+                            selected = a.alarm == m,
+                            onClick = { Hub.edit(id) { it.copy(alarm = m) } },
+                            label = { Text(when (m) { AlarmMode.OFF -> "Off"; AlarmMode.ONCE -> "Once"; AlarmMode.EVERY -> "Every time" }) }
+                        )
+                    }
+                }
+                Text("Rings like a system alarm and shows over the lock screen. Once switches itself off after ringing.", style = MaterialTheme.typography.bodySmall)
+                Text("Auto-fill after reset", fontWeight = FontWeight.Bold)
+                OutlinedTextField(
+                    text, { text = it; Hub.edit(id) { a2 -> a2.copy(resetText = it) } },
+                    Modifier.fillMaxWidth(), label = { Text("Text (e.g. continue). Empty = none") }, minLines = 2
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Press Send automatically", Modifier.weight(1f))
+                    Switch(a.resetSend, { Hub.edit(id) { a2 -> a2.copy(resetSend = it) } })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (a.fileName.isBlank()) "No file attached" else a.fileName, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (a.fileName.isNotBlank()) TextButton({ Hub.clearResetFile(id) }) { Text("Remove") }
+                    FilledTonalButton({ pick.launch(arrayOf("*/*")) }) { Text("Pick file") }
+                }
+                if (err.isNotEmpty()) Text(err, color = MaterialTheme.colorScheme.error)
+                Text("After a reset the page is reloaded, then the file is attached, the text typed and, if enabled, Send pressed.", style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = { Button(onDismiss) { Text("Done") } }
     )
 }

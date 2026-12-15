@@ -2,17 +2,26 @@ package com.anasrizwan.claudex
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.AlarmManager
 import android.app.Application
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
+import android.content.MutableContextWrapper
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
+import android.util.Base64
+import android.view.ViewGroup
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
@@ -32,14 +41,17 @@ import androidx.webkit.WebViewFeature
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.io.File
 import java.util.Calendar
 import java.util.UUID
 
-/** Owns every account, its isolated WebView session, live status polling and notifications. */
+/** Owns every account, its isolated WebView session, live status polling, alarms and automation. */
 object Hub {
     const val CH_EVENTS = "events"
     const val CH_MONITOR = "monitor"
+    const val CH_ALARM = "alarm"
     private const val HOME = "https://claude.ai/"
+    private const val USAGE_URL = "https://claude.ai/settings/usage"
 
     private lateinit var app: Application
     private lateinit var prefs: SharedPreferences
@@ -57,7 +69,11 @@ object Hub {
     var chooser: ((Intent) -> Unit)? = null
 
     private val views = HashMap<String, WebView>()
+    private val probes = HashMap<String, WebView>()
     private val lastClick = HashMap<String, Long>()
+    private val lastReload = HashMap<String, Long>()
+    private val lastAlarm = HashMap<String, Long>()
+    private val scheduled = HashMap<String, Long>()
     private val handler = Handler(Looper.getMainLooper())
 
     fun init(a: Application) {
@@ -68,26 +84,44 @@ object Hub {
         val arr = JSONArray(prefs.getString("accounts", "[]"))
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
-            accounts.add(Account(o.getString("id"), o.getString("name"), o.optBoolean("auto")))
+            accounts.add(
+                Account(
+                    o.getString("id"), o.getString("name"), o.optBoolean("auto"),
+                    runCatching { AlarmMode.valueOf(o.optString("alarm", "OFF")) }.getOrDefault(AlarmMode.OFF),
+                    o.optString("text"), o.optBoolean("send"), o.optString("file"), o.optString("mime")
+                )
+            )
         }
         activeId = prefs.getString("active", null)?.takeIf { id -> accounts.any { it.id == id } }
             ?: accounts.firstOrNull()?.id
         monitor = prefs.getBoolean("monitor", true)
         isolated = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
         val nm = a.getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(CH_EVENTS, "Session events", NotificationManager.IMPORTANCE_HIGH))
+        nm.createNotificationChannel(NotificationChannel(CH_MONITOR, "Background monitor", NotificationManager.IMPORTANCE_LOW))
         nm.createNotificationChannel(
-            NotificationChannel(CH_EVENTS, "Session events", NotificationManager.IMPORTANCE_HIGH)
-        )
-        nm.createNotificationChannel(
-            NotificationChannel(CH_MONITOR, "Background monitor", NotificationManager.IMPORTANCE_LOW)
+            NotificationChannel(CH_ALARM, "Reset alarm", NotificationManager.IMPORTANCE_HIGH).apply {
+                setSound(
+                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM),
+                    AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
+                )
+                enableVibration(true)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
         )
         handler.postDelayed(tick, 4000)
+        handler.postDelayed(usageTick, 12_000)
     }
 
     private fun save() {
         val arr = JSONArray()
         accounts.forEach {
-            arr.put(JSONObject().put("id", it.id).put("name", it.name).put("auto", it.autoContinue))
+            arr.put(
+                JSONObject().put("id", it.id).put("name", it.name).put("auto", it.autoContinue)
+                    .put("alarm", it.alarm.name).put("text", it.resetText).put("send", it.resetSend)
+                    .put("file", it.fileName).put("mime", it.fileMime)
+            )
         }
         prefs.edit().putString("accounts", arr.toString()).putString("active", activeId).apply()
     }
@@ -108,19 +142,47 @@ object Hub {
 
     fun select(id: String) { activeId = id; save() }
 
-    fun rename(id: String, name: String) {
+    fun edit(id: String, f: (Account) -> Account) {
         val i = accounts.indexOfFirst { it.id == id }
-        if (i >= 0 && name.isNotBlank()) { accounts[i] = accounts[i].copy(name = name.trim()); save() }
+        if (i < 0) return
+        val n = f(accounts[i])
+        accounts[i] = n
+        if (n.alarm == AlarmMode.OFF) cancelAlarm(id)
+        save()
     }
 
-    fun setAuto(id: String, on: Boolean) {
-        val i = accounts.indexOfFirst { it.id == id }
-        if (i >= 0) { accounts[i] = accounts[i].copy(autoContinue = on); save() }
+    fun rename(id: String, name: String) { if (name.isNotBlank()) edit(id) { it.copy(name = name.trim()) } }
+    fun setAuto(id: String, on: Boolean) = edit(id) { it.copy(autoContinue = on) }
+
+    /** Copies a file privately into the app so it can be attached automatically after a reset. */
+    fun setResetFile(id: String, uri: Uri): Boolean {
+        val cr = app.contentResolver
+        val mime = cr.getType(uri) ?: "application/octet-stream"
+        var name = "file"
+        cr.query(uri, null, null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (i >= 0) name = c.getString(i)
+            }
+        }
+        val bytes = runCatching { cr.openInputStream(uri)?.use { it.readBytes() } }.getOrNull() ?: return false
+        if (bytes.size > 3 * 1024 * 1024) return false
+        File(app.filesDir, "auto_$id").writeBytes(bytes)
+        edit(id) { it.copy(fileName = name, fileMime = mime) }
+        return true
+    }
+
+    fun clearResetFile(id: String) {
+        File(app.filesDir, "auto_$id").delete()
+        edit(id) { it.copy(fileName = "", fileMime = "") }
     }
 
     fun remove(id: String) {
+        cancelAlarm(id)
+        File(app.filesDir, "auto_$id").delete()
+        probes.remove(id)?.destroy()
         views.remove(id)?.let { w ->
-            (w.parent as? android.view.ViewGroup)?.removeView(w)
+            (w.parent as? ViewGroup)?.removeView(w)
             w.destroy()
         }
         if (isolated) runCatching { ProfileStore.getInstance().deleteProfile(profile(id)) }
@@ -134,12 +196,14 @@ object Hub {
 
     @SuppressLint("SetJavaScriptEnabled")
     fun view(a: Account): WebView = views.getOrPut(a.id) {
-        val w = WebView(app)
+        val w = WebView(MutableContextWrapper(app))
         // Each account gets its own cookie jar / storage, so every sign-in stays separate.
         if (isolated) WebViewCompat.setProfile(w, profile(a.id))
         w.settings.javaScriptEnabled = true
         w.settings.domStorageEnabled = true
         w.settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        w.isFocusable = true
+        w.isFocusableInTouchMode = true
         w.webViewClient = WebViewClient()
         w.webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(
@@ -157,7 +221,17 @@ object Hub {
         w
     }
 
-    /** Types text into the chat box of an account. The user still presses Send. */
+    /** Gives the WebView the Activity context while it is on screen (needed for keyboard and dialogs). */
+    fun attach(w: WebView, ctx: Context) { (w.context as? MutableContextWrapper)?.baseContext = ctx }
+
+    fun detachAll() {
+        views.values.forEach {
+            (it.parent as? ViewGroup)?.removeView(it)
+            (it.context as? MutableContextWrapper)?.baseContext = app
+        }
+    }
+
+    /** Types text into the chat box of an account. */
     fun insertText(id: String, text: String) {
         val w = views[id] ?: return
         val js = "(function(t){var e=document.querySelector('div[contenteditable=\"true\"]')||" +
@@ -167,20 +241,44 @@ object Hub {
         w.evaluateJavascript(js, null)
     }
 
+    private fun attachFile(id: String) {
+        val a = accounts.firstOrNull { it.id == id } ?: return
+        val f = File(app.filesDir, "auto_$id")
+        if (a.fileName.isBlank() || !f.exists()) return
+        val b64 = Base64.encodeToString(f.readBytes(), Base64.NO_WRAP)
+        val js = """(function(n,m,b){try{var s=atob(b),u=new Uint8Array(s.length);
+for(var k=0;k<s.length;k++)u[k]=s.charCodeAt(k);
+var file=new File([u],n,{type:m});var dt=new DataTransfer();dt.items.add(file);
+var inp=document.querySelector('input[type=file]');if(!inp)return 'nofile';
+inp.files=dt.files;inp.dispatchEvent(new Event('change',{bubbles:true}));return 'ok';}catch(e){return 'err';}})(
+${JSONObject.quote(a.fileName)},${JSONObject.quote(a.fileMime)},'$b64')"""
+        views[id]?.evaluateJavascript(js, null)
+    }
+
+    // ---------- polling ----------
+
     private val tick = object : Runnable {
         override fun run() {
-            accounts.toList().forEach { poll(it) }
+            accounts.toList().forEach { poll(it.id) }
             handler.postDelayed(this, 5000)
         }
     }
 
-    private fun poll(a: Account) {
-        val w = views[a.id] ?: return
+    private val usageTick = object : Runnable {
+        override fun run() {
+            accounts.toList().forEach { probeUsage(it.id) }
+            handler.postDelayed(this, 120_000)
+        }
+    }
+
+    private fun poll(id: String) {
+        val w = views[id] ?: return
         w.evaluateJavascript(STATUS_JS) { raw ->
             val txt = runCatching { JSONTokener(raw).nextValue() as? String }.getOrNull() ?: return@evaluateJavascript
             val s = runCatching { JSONObject(txt) }.getOrNull() ?: return@evaluateJavascript
+            val a = accounts.firstOrNull { it.id == id } ?: return@evaluateJavascript
             val now = System.currentTimeMillis()
-            val prev = live[a.id] ?: Live()
+            val prev = live[id] ?: Live()
             val limit = s.optString("limit")
             val state = when {
                 s.optString("url").isBlank() -> State.UNKNOWN
@@ -191,29 +289,149 @@ object Hub {
             }
             var resetAt = 0L
             if (state == State.LIMIT) {
-                resetAt = parseReset(limit, now)
+                resetAt = if (prev.state == State.LIMIT && prev.limitText == limit && prev.resetAt > 0) prev.resetAt
+                else parseReset(limit, now)
+                if (resetAt == 0L && prev.sessionResetAt > now) resetAt = prev.sessionResetAt
                 if (resetAt == 0L && prev.state == State.LIMIT) resetAt = prev.resetAt
             }
-            live[a.id] = Live(state, s.optString("title"), resetAt, limit)
+            live[id] = Live(state, s.optString("title"), resetAt, limit, prev.sessionResetAt, prev.usedPct)
 
-            if (prev.state == State.LIMIT && (state == State.READY || state == State.WORKING)) {
-                notify(a, "${a.name}: limit reset", "This account can be used again.")
-            }
+            if (prev.state == State.LIMIT && (state == State.READY || state == State.WORKING)) onReset(id)
             if (prev.state == State.WORKING && state == State.READY) {
                 notify(a, "${a.name}: task finished", s.optString("title").ifBlank { "Claude stopped working." })
             }
-            if (a.autoContinue && s.optBoolean("cont") && now - (lastClick[a.id] ?: 0L) > 15_000) {
-                lastClick[a.id] = now
+            // The page keeps showing the old limit banner; reload once the reset time has passed.
+            if (state == State.LIMIT && resetAt > 0 && now > resetAt + 5000 && now - (lastReload[id] ?: 0L) > 60_000) {
+                lastReload[id] = now
+                w.reload()
+            }
+            if (state == State.LIMIT && resetAt > now && a.alarm != AlarmMode.OFF && scheduled[id] != resetAt) {
+                scheduleAlarm(id, resetAt)
+            }
+            if (a.autoContinue && s.optBoolean("cont") && now - (lastClick[id] ?: 0L) > 15_000) {
+                lastClick[id] = now
                 w.evaluateJavascript(CLICK_CONTINUE_JS, null)
             }
         }
     }
 
+    /** A hidden second page of the same account that reads claude.ai/settings/usage for the session timer. */
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun probeUsage(id: String) {
+        val st = live[id]?.state ?: return
+        if (st == State.SIGN_IN || st == State.UNKNOWN) return
+        val p = probes.getOrPut(id) {
+            WebView(app).apply {
+                if (isolated) WebViewCompat.setProfile(this, profile(id))
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                webViewClient = WebViewClient()
+            }
+        }
+        p.loadUrl(USAGE_URL)
+        handler.postDelayed({
+            p.evaluateJavascript(USAGE_JS) { raw ->
+                val txt = runCatching { JSONTokener(raw).nextValue() as? String }.getOrNull() ?: return@evaluateJavascript
+                val o = runCatching { JSONObject(txt) }.getOrNull() ?: return@evaluateJavascript
+                if (o.optBoolean("login")) return@evaluateJavascript
+                val now = System.currentTimeMillis()
+                var at = 0L
+                val r = o.optJSONArray("reset")
+                if (r != null) for (i in 0 until r.length()) {
+                    at = parseReset(r.getString(i), now)
+                    if (at > 0) break
+                }
+                var pct = -1
+                val pc = o.optJSONArray("pct")
+                if (pc != null) for (i in 0 until pc.length()) {
+                    val m = Regex("(\\d{1,3})\\s*%").find(pc.getString(i))
+                    if (m != null) { pct = m.groupValues[1].toInt(); break }
+                }
+                val cur = live[id] ?: return@evaluateJavascript
+                live[id] = cur.copy(sessionResetAt = at, usedPct = pct)
+            }
+        }, 8000)
+    }
+
+    // ---------- reset handling ----------
+
+    private fun onReset(id: String) {
+        val a = accounts.firstOrNull { it.id == id } ?: return
+        notify(a, "${a.name}: limit reset", "This account can be used again.")
+        fireAlarm(id)
+        runResetActions(id)
+    }
+
+    private fun runResetActions(id: String) {
+        val a = accounts.firstOrNull { it.id == id } ?: return
+        if (a.resetText.isBlank() && a.fileName.isBlank()) return
+        handler.postDelayed({ attachFile(id) }, 4000)
+        handler.postDelayed({
+            val x = accounts.firstOrNull { it.id == id }
+            if (x != null && x.resetText.isNotBlank()) insertText(id, x.resetText)
+        }, 7000)
+        handler.postDelayed({
+            val x = accounts.firstOrNull { it.id == id }
+            if (x != null && x.resetSend) views[id]?.evaluateJavascript(SEND_JS, null)
+        }, 11_000)
+    }
+
+    private fun alarmPi(id: String): PendingIntent = PendingIntent.getBroadcast(
+        app, id.hashCode(), Intent(app, AlarmReceiver::class.java).putExtra("acc", id),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
+
+    private fun scheduleAlarm(id: String, at: Long) {
+        val open = PendingIntent.getActivity(
+            app, 0, Intent(app, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        app.getSystemService(AlarmManager::class.java)
+            .setAlarmClock(AlarmManager.AlarmClockInfo(at, open), alarmPi(id))
+        scheduled[id] = at
+    }
+
+    private fun cancelAlarm(id: String) {
+        app.getSystemService(AlarmManager::class.java).cancel(alarmPi(id))
+        scheduled.remove(id)
+    }
+
+    /** Rings like a system alarm. ONCE switches itself off after ringing. */
+    @SuppressLint("MissingPermission")
+    fun fireAlarm(id: String) {
+        val a = accounts.firstOrNull { it.id == id } ?: return
+        if (a.alarm == AlarmMode.OFF) return
+        val now = System.currentTimeMillis()
+        if (now - (lastAlarm[id] ?: 0L) < 300_000) return
+        lastAlarm[id] = now
+        scheduled.remove(id)
+        if (a.alarm == AlarmMode.ONCE) edit(id) { it.copy(alarm = AlarmMode.OFF) }
+        if (!canNotify()) return
+        val i = Intent(app, AlarmActivity::class.java).putExtra("acc", id)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val pi = PendingIntent.getActivity(
+            app, ("al$id").hashCode(), i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val n = NotificationCompat.Builder(app, CH_ALARM)
+            .setSmallIcon(R.drawable.ic_fg)
+            .setContentTitle("${a.name}: session reset")
+            .setContentText("The limit is over. Tap to open.")
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setFullScreenIntent(pi, true)
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .build()
+        n.flags = n.flags or Notification.FLAG_INSISTENT
+        NotificationManagerCompat.from(app).notify(("al$id").hashCode(), n)
+    }
+
+    private fun canNotify() = Build.VERSION.SDK_INT < 33 ||
+        ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
     @SuppressLint("MissingPermission")
     private fun notify(a: Account, title: String, text: String) {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) return
+        if (!canNotify()) return
         val i = Intent(app, MainActivity::class.java)
             .putExtra("acc", a.id)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -227,30 +445,38 @@ object Hub {
         NotificationManagerCompat.from(app).notify((a.id + title).hashCode(), n)
     }
 
-    /** Reads "resets in 2 hours 10 minutes" or "resets at 5:00 PM" from Claude's own message. */
+    /**
+     * Reads Claude's wording: "resets in 2 hr 10 min", "resets at 5:00 PM", "until 3pm", "resets 5pm".
+     * Returns epoch millis or 0 when nothing usable is found.
+     */
     fun parseReset(t: String, now: Long): Long {
-        val rel = Regex("reset\\w*\\s+in\\s+(?:(\\d+)\\s*h\\w*)?\\s*(?:and\\s+)?(?:(\\d+)\\s*m\\w*)?", RegexOption.IGNORE_CASE).find(t)
+        val rel = Regex(
+            "(?:reset\\w*|available again|try again)\\s+in\\s+(?:about\\s+)?(?:(\\d+)\\s*(?:h|hr|hrs|hour|hours)\\b)?[\\s,]*(?:and\\s+)?(?:(\\d+)\\s*(?:m|min|mins|minute|minutes)\\b)?",
+            RegexOption.IGNORE_CASE
+        ).find(t)
         if (rel != null && (rel.groupValues[1].isNotEmpty() || rel.groupValues[2].isNotEmpty())) {
             val h = rel.groupValues[1].toLongOrNull() ?: 0
             val m = rel.groupValues[2].toLongOrNull() ?: 0
             return now + (h * 60 + m) * 60_000
         }
-        val at = Regex("reset\\w*\\s+(?:at\\s+)?(\\d{1,2})(?::(\\d{2}))?\\s*([ap]m)?", RegexOption.IGNORE_CASE).find(t)
-        if (at != null) {
-            var h = at.groupValues[1].toInt()
-            val m = at.groupValues[2].toIntOrNull() ?: 0
-            val ap = at.groupValues[3].lowercase()
-            if (ap == "pm" && h < 12) h += 12
-            if (ap == "am" && h == 12) h = 0
-            if (h > 23) return 0L
-            val c = Calendar.getInstance().apply {
-                timeInMillis = now
-                set(Calendar.HOUR_OF_DAY, h); set(Calendar.MINUTE, m); set(Calendar.SECOND, 0)
-            }
-            if (c.timeInMillis <= now) c.add(Calendar.DAY_OF_YEAR, 1)
-            return c.timeInMillis
+        val at = Regex(
+            "(?:reset\\w*|until|available again|try again)\\s+(?:at\\s+)?(\\d{1,2})(?::(\\d{2}))?\\s*([ap])\\.?m\\.?|" +
+                "(?:reset\\w*|until|available again|try again)\\s+(?:at\\s+)?(\\d{1,2}):(\\d{2})",
+            RegexOption.IGNORE_CASE
+        ).find(t) ?: return 0L
+        val g = at.groupValues
+        var h = (if (g[1].isNotEmpty()) g[1] else g[4]).toInt()
+        val m = (if (g[1].isNotEmpty()) g[2] else g[5]).toIntOrNull() ?: 0
+        val ap = g[3].lowercase()
+        if (ap == "p" && h < 12) h += 12
+        if (ap == "a" && h == 12) h = 0
+        if (h > 23 || m > 59) return 0L
+        val c = Calendar.getInstance().apply {
+            timeInMillis = now
+            set(Calendar.HOUR_OF_DAY, h); set(Calendar.MINUTE, m); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
         }
-        return 0L
+        if (c.timeInMillis <= now) c.add(Calendar.DAY_OF_YEAR, 1)
+        return c.timeInMillis
     }
 
     private val STATUS_JS = """(function(){
@@ -259,11 +485,23 @@ var bs=[].slice.call(document.querySelectorAll('button'));
 function lab(b){return ((b.getAttribute('aria-label')||'')+' '+(b.innerText||'')).trim();}
 var working=bs.some(function(b){return /^stop( response| generating)?/i.test(lab(b));});
 var cont=bs.some(function(b){return /^continue${'$'}/i.test((b.innerText||'').trim());});
-var m=t.match(/[^\n]*(usage limit|limit reached|reached (your|the) [^\n]{0,20}limit|out of (free )?messages)[^\n]*(\n[^\n]*reset[^\n]*)?/i);
+var m=t.match(/[^\n]*(usage limit|limit reached|hit your (usage )?limit|reached (your|the) [^\n]{0,20}limit|out of (free )?messages)[^\n]*(\n[^\n]*(reset|until|try again)[^\n]*)?/i);
 return JSON.stringify({url:location.href,title:document.title,working:working,cont:cont,limit:m?m[0].slice(0,300):'',login:/^\/(login|logout)/.test(location.pathname)});
+})()"""
+
+    private val USAGE_JS = """(function(){
+var t=(document.body&&document.body.innerText)||'';
+var L=t.split('\n').map(function(x){return x.trim();}).filter(Boolean);
+return JSON.stringify({reset:L.filter(function(x){return /reset/i.test(x);}).slice(0,4),
+pct:L.filter(function(x){return /\d+\s*%/.test(x);}).slice(0,4),
+login:/^\/(login|logout)/.test(location.pathname)});
 })()"""
 
     private val CLICK_CONTINUE_JS = """(function(){
 var b=[].slice.call(document.querySelectorAll('button')).filter(function(x){return /^continue${'$'}/i.test((x.innerText||'').trim());})[0];
+if(b)b.click();})()"""
+
+    private val SEND_JS = """(function(){
+var b=[].slice.call(document.querySelectorAll('button')).filter(function(x){return /send/i.test(x.getAttribute('aria-label')||'')&&!x.disabled;})[0];
 if(b)b.click();})()"""
 }

@@ -42,6 +42,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         Hub.chooser = null
+        Hub.detachAll()
         super.onDestroy()
     }
 }
