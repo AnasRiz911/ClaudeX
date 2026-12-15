@@ -92,7 +92,7 @@ object Hub {
         prefs.edit().putString("accounts", arr.toString()).putString("active", activeId).apply()
     }
 
-    fun setMonitor(on: Boolean) {
+    fun toggleMonitor(on: Boolean) {
         monitor = on
         prefs.edit().putBoolean("monitor", on).apply()
         val i = Intent(app, MonitorService::class.java)

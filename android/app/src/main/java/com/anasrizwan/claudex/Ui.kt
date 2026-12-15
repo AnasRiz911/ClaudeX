@@ -283,7 +283,7 @@ private fun SettingsScreen() {
                     Text("Background monitoring", fontWeight = FontWeight.Bold)
                     Text("Keeps watching sessions so you get reset and finished notifications.", style = MaterialTheme.typography.bodySmall)
                 }
-                Switch(Hub.monitor, { Hub.setMonitor(it) })
+                Switch(Hub.monitor, { Hub.toggleMonitor(it) })
             }
         }
         Card(shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
