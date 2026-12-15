@@ -201,7 +201,7 @@ private fun Dashboard(onOpen: (String) -> Unit) {
                             "Resets in ${countdown(l.resetAt - now)}  (${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(l.resetAt))})",
                             fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.error
                         ) else Text(
-                            if (l.limitText.isNotBlank()) l.limitText.take(140) else "Limit reached, reset time not shown by Claude",
+                            "Limit hit ${countdown((now - l.limitSince).coerceAtLeast(0))} ago, reset time not shown by Claude",
                             color = MaterialTheme.colorScheme.error
                         )
                     } else if (l.sessionResetAt > now) {
@@ -216,7 +216,7 @@ private fun Dashboard(onOpen: (String) -> Unit) {
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                         FilledTonalButton({ onOpen(a.id) }, shape = RoundedCornerShape(20.dp)) { Text("Switch") }
-                        TextButton({ config = a }) { Text("Alerts") }
+                        TextButton({ config = a }) { Text("Automation") }
                         Spacer(Modifier.weight(1f))
                         IconButton({ rename = a }) { Icon(Icons.Default.Edit, "Rename") }
                         IconButton({ delete = a }) { Icon(Icons.Default.Delete, "Remove") }
@@ -350,11 +350,10 @@ private fun ComposeDialog(onDismiss: () -> Unit, onInsert: (String) -> Unit) {
 @Composable
 private fun ConfigDialog(id: String, onDismiss: () -> Unit) {
     val a = Hub.accounts.firstOrNull { it.id == id } ?: return
-    var text by remember { mutableStateOf(a.resetText) }
+    var text by remember { mutableStateOf("") }
+    var picked by remember { mutableStateOf<android.net.Uri?>(null) }
     var err by remember { mutableStateOf("") }
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) err = if (Hub.setResetFile(id, uri)) "" else "Could not use that file (max 3 MB)."
-    }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) picked = uri }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("${a.name}: alerts and automation") },
@@ -371,22 +370,40 @@ private fun ConfigDialog(id: String, onDismiss: () -> Unit) {
                     }
                 }
                 Text("Rings like a system alarm and shows over the lock screen. Once switches itself off after ringing.", style = MaterialTheme.typography.bodySmall)
-                Text("Auto-fill after reset", fontWeight = FontWeight.Bold)
-                OutlinedTextField(
-                    text, { text = it; Hub.edit(id) { a2 -> a2.copy(resetText = it) } },
-                    Modifier.fillMaxWidth(), label = { Text("Text (e.g. continue). Empty = none") }, minLines = 2
-                )
+
+                HorizontalDivider()
+                Text("Prompt list", fontWeight = FontWeight.Bold)
+                Text("Saved on this phone until sent. When the session resets the first prompt is entered, then the next ones follow one after another.", style = MaterialTheme.typography.bodySmall)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Press Send automatically", Modifier.weight(1f))
+                    Column(Modifier.weight(1f)) {
+                        Text("Press Send automatically")
+                        Text("Off: only the first prompt is typed in and you press Send.", style = MaterialTheme.typography.bodySmall)
+                    }
                     Switch(a.resetSend, { Hub.edit(id) { a2 -> a2.copy(resetSend = it) } })
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (a.fileName.isBlank()) "No file attached" else a.fileName, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (a.fileName.isNotBlank()) TextButton({ Hub.clearResetFile(id) }) { Text("Remove") }
-                    FilledTonalButton({ pick.launch(arrayOf("*/*")) }) { Text("Pick file") }
+                a.prompts.forEachIndexed { i, p ->
+                    Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+                        Row(Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("${i + 1}. ${p.text.ifBlank { "(file only)" }}", maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                if (p.fileName.isNotBlank()) Text("Attached: ${p.fileName}", style = MaterialTheme.typography.bodySmall)
+                            }
+                            IconButton({ Hub.removePrompt(id, p.id) }) { Icon(Icons.Default.Delete, "Delete") }
+                        }
+                    }
+                }
+                if (a.prompts.isEmpty()) Text("No prompts yet.", style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text("New prompt (e.g. continue)") }, minLines = 2)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton({ pick.launch(arrayOf("*/*")) }) {
+                        Text(picked?.lastPathSegment?.substringAfterLast('/')?.take(18) ?: "Attach file")
+                    }
+                    Button({
+                        err = if (Hub.addPrompt(id, text, picked)) "" else "Could not use that file (max 3 MB)."
+                        if (err.isEmpty()) { text = ""; picked = null }
+                    }, enabled = text.isNotBlank() || picked != null) { Text("Add to list") }
                 }
                 if (err.isNotEmpty()) Text(err, color = MaterialTheme.colorScheme.error)
-                Text("After a reset the page is reloaded, then the file is attached, the text typed and, if enabled, Send pressed.", style = MaterialTheme.typography.bodySmall)
             }
         },
         confirmButton = { Button(onDismiss) { Text("Done") } }

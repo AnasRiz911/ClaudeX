@@ -19,3 +19,9 @@
 - New: reset alarm per account (off, once, every time) that rings like a system alarm.
 - New: after a reset, auto-fill custom text, attach a saved file and optionally press Send.
 - Page is reloaded automatically once a limit time has passed.
+
+## Android 1.1.0
+
+- Prompt list per account (replaces the single text and file): add as many prompts as you like, each with an optional file. They stay on the device until sent. After a reset the first is entered; with auto-send on, the next follows each time Claude finishes answering.
+- Dashboard: when Claude shows no reset time, a timer counts up from when the limit was hit.
+- Existing single text and file are migrated into the list.

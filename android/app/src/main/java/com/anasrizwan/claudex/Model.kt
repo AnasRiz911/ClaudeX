@@ -7,11 +7,12 @@ data class Account(
     val name: String,
     val autoContinue: Boolean = false,
     val alarm: AlarmMode = AlarmMode.OFF,
-    val resetText: String = "",      // typed into the chat box when the limit resets (empty = nothing)
-    val resetSend: Boolean = false,  // also press Send
-    val fileName: String = "",       // file attached when the limit resets (stored privately in the app)
-    val fileMime: String = "",
+    val resetSend: Boolean = false,  // press Send automatically and chain prompts one after another
+    val prompts: List<Prompt> = emptyList(),  // saved on the device until sent
 )
+
+/** A saved prompt, optionally with one file (stored privately in the app until the prompt is sent). */
+data class Prompt(val id: String, val text: String, val fileName: String = "", val fileMime: String = "")
 
 enum class State { UNKNOWN, WORKING, READY, LIMIT, SIGN_IN }
 
@@ -22,4 +23,5 @@ data class Live(
     val limitText: String = "",
     val sessionResetAt: Long = 0L,
     val usedPct: Int = -1,
+    val limitSince: Long = 0L,
 )
