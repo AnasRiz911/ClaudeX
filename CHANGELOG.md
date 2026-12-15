@@ -34,3 +34,9 @@
 
 - Each account reopens the chat it was on after the app is closed, killed or updated, instead of the default Claude page.
 - Accounts and prompts are saved immediately and mirrored to a second file; Android backup is enabled so a reinstall can restore them.
+
+## Android 1.2.0
+
+- New look: floating pill dock replaces the bottom bar, with a springy expanding selection.
+- Springy, wobbly motion: tab transitions, account chips, cards, FAB and dock.
+- Countdown is now an analog clock face (ring = time left, hands = reset time) with large digital digits, replacing the red block.

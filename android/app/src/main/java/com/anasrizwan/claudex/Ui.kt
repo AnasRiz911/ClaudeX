@@ -1,6 +1,37 @@
 package com.anasrizwan.claudex
 
 import android.os.Build
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import java.util.Calendar
+import kotlin.math.cos
+import kotlin.math.sin
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -86,35 +117,54 @@ fun App() {
     LaunchedEffect(Unit) { Hub.update = Updater.check() }
 
     val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    Scaffold(
-        modifier = Modifier.imePadding(),
-        bottomBar = {
-            if (!imeOpen) NavigationBar {
-                NavigationBarItem(tab == 0, { tab = 0 }, { Icon(Icons.Default.Home, null) }, label = { Text("Dashboard") })
-                NavigationBarItem(tab == 1, { tab = 1 }, { Icon(Icons.Default.AccountCircle, null) }, label = { Text("Claude") })
-                NavigationBarItem(tab == 2, { tab = 2 }, { Icon(Icons.Default.Settings, null) }, label = { Text("Settings") })
-            }
-        },
-        floatingActionButton = {
-            if (imeOpen) Unit else if (tab == 0) ExtendedFloatingActionButton(
-                onClick = { showAdd = true },
-                icon = { Icon(Icons.Default.Add, null) }, text = { Text("Add account") },
-                shape = RoundedCornerShape(24.dp)
-            ) else if (tab == 1 && Hub.activeId != null) ExtendedFloatingActionButton(
-                onClick = { showCompose = true },
-                icon = { Icon(Icons.Default.Edit, null) }, text = { Text("Compose") },
-                shape = RoundedCornerShape(24.dp)
-            )
-        }
-    ) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize()) {
+    Box(Modifier.fillMaxSize().imePadding()) {
+        Column(Modifier.fillMaxSize().statusBarsPadding()) {
             if (tab != 2) Switcher(onPick = { Hub.select(it); tab = 1 })
-            when (tab) {
-                0 -> Dashboard(onOpen = { Hub.select(it); tab = 1 })
-                1 -> Browser(onBack = { tab = 0 })
-                else -> SettingsScreen()
+            AnimatedContent(
+                targetState = tab,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                transitionSpec = {
+                    val d = if (targetState > initialState) 1 else -1
+                    (slideInHorizontally(spring<IntOffset>(0.62f, Spring.StiffnessMediumLow)) { it * d / 4 } +
+                        fadeIn(tween(160)) + scaleIn(spring<Float>(0.7f, Spring.StiffnessMedium), 0.94f)) togetherWith
+                        (slideOutHorizontally(spring<IntOffset>(0.8f, Spring.StiffnessMedium)) { -it * d / 4 } +
+                            fadeOut(tween(110)) + scaleOut(spring<Float>(stiffness = Spring.StiffnessMedium), 0.96f))
+                },
+                label = "tab"
+            ) { t ->
+                when (t) {
+                    0 -> Dashboard(onOpen = { Hub.select(it); tab = 1 })
+                    1 -> Box(
+                        Modifier.fillMaxSize()
+                            .then(if (imeOpen) Modifier else Modifier.padding(bottom = 88.dp).navigationBarsPadding())
+                    ) { Browser(onBack = { tab = 0 }) }
+                    else -> SettingsScreen()
+                }
             }
         }
+
+        val fabVisible = !imeOpen && (tab == 0 || (tab == 1 && Hub.activeId != null))
+        Box(Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 16.dp, bottom = 92.dp)) {
+            AnimatedVisibility(
+                visible = fabVisible,
+                enter = scaleIn(spring<Float>(0.4f, Spring.StiffnessMedium)) + fadeIn(),
+                exit = scaleOut() + fadeOut()
+            ) {
+                ExtendedFloatingActionButton(
+                    onClick = { if (tab == 0) showAdd = true else showCompose = true },
+                    icon = { Icon(if (tab == 0) Icons.Default.Add else Icons.Default.Edit, null) },
+                    text = { Text(if (tab == 0) "Add account" else "Compose") },
+                    shape = RoundedCornerShape(24.dp)
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = !imeOpen,
+            modifier = Modifier.align(Alignment.BottomCenter),
+            enter = slideInVertically(spring<IntOffset>(0.55f, Spring.StiffnessMediumLow)) { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut()
+        ) { Dock(tab) { tab = it } }
     }
 
     if (showAdd) NameDialog("Add account", "", "Add", { showAdd = false }) { Hub.add(it); showAdd = false; tab = 1 }
@@ -146,7 +196,8 @@ private fun Switcher(onPick: (String) -> Unit) {
             val st = Hub.live[a.id]?.state ?: State.UNKNOWN
             Row(
                 Modifier.clip(RoundedCornerShape(24.dp))
-                    .background(if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .scale(animateFloatAsState(if (active) 1.06f else 1f, spring(0.38f, Spring.StiffnessMedium), label = "chip").value)
+                    .background(animateColorAsState(if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh, spring(stiffness = Spring.StiffnessMedium), label = "chipc").value)
                     .clickable { onPick(a.id) }
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -175,7 +226,7 @@ private fun Dashboard(onOpen: (String) -> Unit) {
         return
     }
     LazyColumn(
-        contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 96.dp),
+        contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 170.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -184,6 +235,8 @@ private fun Dashboard(onOpen: (String) -> Unit) {
         items(Hub.accounts, key = { it.id }) { a ->
             val l = Hub.live[a.id] ?: Live()
             Card(
+                modifier = Modifier.animateItem(placementSpec = spring<IntOffset>(0.6f, Spring.StiffnessMediumLow))
+                    .animateContentSize(spring<IntSize>(0.6f, Spring.StiffnessMediumLow)),
                 shape = RoundedCornerShape(28.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
             ) {
@@ -197,24 +250,21 @@ private fun Dashboard(onOpen: (String) -> Unit) {
                     if (l.title.isNotBlank() && l.state != State.SIGN_IN)
                         Text(l.title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (l.state == State.LIMIT) {
-                        Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.errorContainer) {
-                            Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                                val c = MaterialTheme.colorScheme.onErrorContainer
-                                if (l.resetAt > 0) {
-                                    Text("Resets in", style = MaterialTheme.typography.labelLarge, color = c)
-                                    Text(countdown(l.resetAt - now), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold, color = c)
-                                    Text("at ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(l.resetAt))}", color = c)
-                                } else {
-                                    Text("Limit reached", style = MaterialTheme.typography.labelLarge, color = c)
-                                    Text(countdown((now - l.limitSince).coerceAtLeast(0)) + " ago", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold, color = c)
-                                    Text("Claude did not show a reset time", color = c)
-                                }
-                            }
-                        }
+                        if (l.resetAt > 0) ClockBlock(
+                            "Resets in", clock(l.resetAt - now),
+                            "at ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(l.resetAt))}",
+                            ((l.resetAt - now) / 18_000_000f).coerceIn(0f, 1f), l.resetAt
+                        ) else ClockBlock(
+                            "Limit hit", clock((now - l.limitSince).coerceAtLeast(0)) + " ago",
+                            "Claude did not show a reset time",
+                            (((now - l.limitSince).coerceAtLeast(0)) % 3_600_000L) / 3_600_000f, now
+                        )
                     } else if (l.sessionResetAt > now) {
-                        Text(
-                            "Session resets in ${countdown(l.sessionResetAt - now)}" + if (l.usedPct >= 0) "  ·  ${l.usedPct}% used" else "",
-                            fontWeight = FontWeight.SemiBold
+                        ClockBlock(
+                            "Session resets in", clock(l.sessionResetAt - now),
+                            "at ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(l.sessionResetAt))}" +
+                                if (l.usedPct >= 0) "  ·  ${l.usedPct}% used" else "",
+                            ((l.sessionResetAt - now) / 18_000_000f).coerceIn(0f, 1f), l.sessionResetAt
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -434,6 +484,110 @@ private fun ConfigDialog(id: String, onDismiss: () -> Unit) {
             }
 
             Button(onDismiss, Modifier.fillMaxWidth().height(52.dp)) { Text("Done") }
+        }
+    }
+}
+
+private fun clock(ms: Long): String {
+    val t = (ms / 1000).coerceAtLeast(0)
+    val h = t / 3600; val m = (t % 3600) / 60; val sec = t % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%02d:%02d".format(m, sec)
+}
+
+@Composable
+private fun ClockBlock(label: String, digits: String, sub: String, fraction: Float, handsAt: Long) {
+    Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            ClockFace(fraction, handsAt, 104.dp)
+            Spacer(Modifier.width(16.dp))
+            Column {
+                Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(digits, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.ExtraBold)
+                Text(sub, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+/** Analog clock face: ring shows the time left, hands show the time of day it ends. */
+@Composable
+private fun ClockFace(fraction: Float, handsAt: Long, size: Dp) {
+    val ring = MaterialTheme.colorScheme.primary
+    val track = MaterialTheme.colorScheme.outlineVariant
+    val ink = MaterialTheme.colorScheme.onSurface
+    val accent = MaterialTheme.colorScheme.tertiary
+    val sweep by animateFloatAsState(fraction, spring(0.6f, Spring.StiffnessLow), label = "sweep")
+    Canvas(Modifier.size(size)) {
+        val w = 7.dp.toPx()
+        val arc = Size(this.size.width - w, this.size.height - w)
+        val tl = Offset(w / 2, w / 2)
+        drawArc(track, -90f, 360f, false, tl, arc, style = Stroke(w, cap = StrokeCap.Round))
+        drawArc(ring, -90f, 360f * sweep, false, tl, arc, style = Stroke(w, cap = StrokeCap.Round))
+        val c = center
+        val r = this.size.minDimension / 2 - w - 5.dp.toPx()
+        for (i in 0 until 12) {
+            val ang = Math.toRadians(i * 30.0 - 90)
+            val len = if (i % 3 == 0) 8.dp.toPx() else 4.dp.toPx()
+            drawLine(
+                track, Offset(c.x + (r * cos(ang)).toFloat(), c.y + (r * sin(ang)).toFloat()),
+                Offset(c.x + ((r - len) * cos(ang)).toFloat(), c.y + ((r - len) * sin(ang)).toFloat()),
+                strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round
+            )
+        }
+        val cal = Calendar.getInstance().apply { timeInMillis = handsAt }
+        val min = cal.get(Calendar.MINUTE) + cal.get(Calendar.SECOND) / 60.0
+        val hr = (cal.get(Calendar.HOUR) % 12) + min / 60.0
+        fun hand(deg: Double, len: Float, col: Color, sw: Float) {
+            val ang = Math.toRadians(deg - 90)
+            drawLine(col, c, Offset(c.x + (len * cos(ang)).toFloat(), c.y + (len * sin(ang)).toFloat()), strokeWidth = sw, cap = StrokeCap.Round)
+        }
+        hand(hr * 30, r * 0.5f, ink, 4.dp.toPx())
+        hand(min * 6, r * 0.78f, accent, 3.dp.toPx())
+        drawCircle(ink, 3.dp.toPx(), c)
+    }
+}
+
+@Composable
+private fun Dock(tab: Int, onTab: (Int) -> Unit) {
+    val items = listOf(
+        Triple(Icons.Default.Home, "Dashboard", 0),
+        Triple(Icons.Default.AccountCircle, "Claude", 1),
+        Triple(Icons.Default.Settings, "Settings", 2)
+    )
+    Surface(
+        modifier = Modifier.navigationBarsPadding().padding(bottom = 12.dp),
+        shape = RoundedCornerShape(36.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 6.dp, shadowElevation = 14.dp
+    ) {
+        Row(
+            Modifier.padding(8.dp).animateContentSize(spring(0.55f, Spring.StiffnessMediumLow)),
+            horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically
+        ) {
+            items.forEach { (icon, label, i) ->
+                val sel = tab == i
+                val scale by animateFloatAsState(if (sel) 1.08f else 1f, spring(0.32f, Spring.StiffnessMedium), label = "dockScale")
+                val bg by animateColorAsState(
+                    if (sel) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                    spring(stiffness = Spring.StiffnessMedium), label = "dockBg"
+                )
+                Row(
+                    Modifier.scale(scale).clip(RoundedCornerShape(28.dp)).background(bg)
+                        .clickable { onTab(i) }
+                        .padding(horizontal = 18.dp, vertical = 14.dp)
+                        .animateContentSize(spring(0.5f, Spring.StiffnessMedium)),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(icon, label, tint = if (sel) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
+                    AnimatedVisibility(
+                        sel,
+                        enter = expandHorizontally(spring<IntSize>(0.5f, Spring.StiffnessMedium)) + fadeIn(),
+                        exit = shrinkHorizontally(spring<IntSize>(stiffness = Spring.StiffnessMedium)) + fadeOut()
+                    ) {
+                        Text(label, Modifier.padding(start = 8.dp), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer, maxLines = 1)
+                    }
+                }
+            }
         }
     }
 }
