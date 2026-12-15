@@ -1,0 +1,26 @@
+{
+  "name": "claudex",
+  "productName": "ClaudeX",
+  "version": "1.0.0",
+  "description": "Multi-account switcher and live dashboard for Claude: one-click switching, limit reset timers, notifications and auto-continue.",
+  "main": "main.js",
+  "author": { "name": "Anas Rizwan", "email": "anasrizz@proton.me" },
+  "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/AnasRiz911/ClaudeX.git" },
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder",
+    "release": "npm version patch -m \"release: v%s\" && git push --follow-tags"
+  },
+  "dependencies": { "electron-updater": "^6.3.9" },
+  "devDependencies": { "electron": "^33.0.0", "electron-builder": "^25.1.8" },
+  "build": {
+    "appId": "com.anasrizwan.claudex",
+    "productName": "ClaudeX",
+    "publish": [{ "provider": "github", "owner": "AnasRiz911", "repo": "ClaudeX" }],
+    "files": ["main.js", "preload.js", "renderer/**", "package.json"],
+    "win": { "target": "nsis" },
+    "mac": { "target": "dmg", "category": "public.app-category.productivity", "identity": null },
+    "linux": { "target": ["AppImage"], "category": "Utility" }
+  }
+}

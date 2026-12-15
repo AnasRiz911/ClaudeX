@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self'">
+<title>ClaudeX</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Roboto+Flex:opsz,wght@8..144,400..900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav class="rail" aria-label="Accounts">
+  <button class="nav on" id="dashBtn" aria-label="Dashboard" title="Dashboard"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13h8V3H3v10zm0 8h8v-6H3v6zm10 0h8V11h-8v10zm0-18v6h8V3h-8z"/></svg></button>
+  <div id="accts"></div>
+  <button class="nav add" id="addBtn" aria-label="Add account" title="Add account"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6z"/></svg></button>
+  <button class="nav" id="aboutBtn" aria-label="About and updates" title="About and updates"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 7h2v2h-2zm0 4h2v6h-2zm1-9a10 10 0 100 20 10 10 0 000-20z"/></svg></button>
+</nav>
+<main id="dash">
+  <header class="top">
+    <h1>Accounts</h1>
+    <div id="sum" class="chips"></div>
+  </header>
+  <section id="cards" class="grid"></section>
+</main>
+
+<dialog id="addDlg"><form method="dialog">
+  <h2>Add a Claude account</h2>
+  <p class="mut">Give it a name, then sign in to Claude in the window that opens. Each account keeps its own separate sign-in.</p>
+  <input id="addName" placeholder="Account name, e.g. Work" maxlength="24" autocomplete="off">
+  <div class="row"><button class="btn text" value="x">Cancel</button><button class="btn fill" id="addOk" value="ok">Add and sign in</button></div>
+</form></dialog>
+
+<dialog id="composeDlg"><form method="dialog">
+  <h2>Compose</h2>
+  <p class="mut">Write a message and attach files. They are placed in the chat box of the account you pick. You press Send.</p>
+  <select id="cAcct"></select>
+  <textarea id="cText" rows="8" placeholder="Write your message"></textarea>
+  <div class="row between"><button type="button" class="btn tonal" id="cPick">Attach files</button><span class="mut" id="cFiles">No files</span><span class="mut" id="cCount">0 words</span></div>
+  <p class="err" id="cErr" hidden></p>
+  <div class="row"><button class="btn text" value="x">Close</button><button type="button" class="btn fill" id="cGo">Place in chat</button></div>
+</form></dialog>
+
+<dialog id="aboutDlg"><form method="dialog">
+  <h2>ClaudeX <span id="ver" class="mut"></span></h2>
+  <p>Created by Anas Rizwan.<br>Legal contact: <b>anasrizz@proton.me</b></p>
+  <p class="mut">Unofficial tool. Not affiliated with or endorsed by Anthropic. Use of Claude remains subject to Anthropic's terms.</p>
+  <p id="upd" class="chip">Updates come from GitHub releases.</p>
+  <div class="row"><button class="btn text" value="x">Close</button>
+  <button type="button" class="btn tonal" id="chk">Check for updates</button>
+  <button type="button" class="btn fill" id="inst" hidden>Restart and update</button></div>
+</form></dialog>
+<script src="app.js"></script>
+</body>
+</html>
