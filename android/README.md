@@ -1,0 +1,51 @@
+# ClaudeX for Android
+
+Native Android app (Kotlin, Jetpack Compose, Material 3 with Material Expressive styling) to manage many Claude accounts from one place.
+
+Created by **Anas Rizwan**. Legal contact: **anasrizz@proton.me**
+
+> Unofficial tool. Not affiliated with or endorsed by Anthropic. Use it in line with Anthropic's terms and usage policies.
+
+## Features
+
+- **Unlimited accounts**, each with its own isolated sign-in (AndroidX WebKit profiles). ClaudeX never sees your password.
+- **One-tap switching** from the top switcher row or the dashboard.
+- **Dashboard** per account: Working, Ready, Limit reached or Sign in needed, current chat title, live reset countdown.
+- **Notifications** when a limit resets or a task finishes. Tap one to jump to that account.
+- **Auto-continue** (per account, off by default): taps Claude's "Continue" button at most once every 15 seconds.
+- **Compose and upload**: write text and insert it into the chat box; attach files through Claude's own picker (native Android file chooser).
+- **Background monitor** (foreground service) so notifications work with the app closed. Toggle in Settings.
+- **Updates**: automatic check on launch and a manual button in Settings. Downloads the signed APK from GitHub Releases.
+
+## Install
+
+Download the latest `ClaudeX-android-X.Y.Z.apk` from [Releases](https://github.com/AnasRiz911/ClaudeX/releases) (tags `android-vX.Y.Z`) and allow installs from this source. Requires Android 8.0+ and a recent Android System WebView (110+ for separate sessions).
+
+## How status detection works
+
+The app reads visible text and controls of each claude.ai page (stop button, limit message, Continue button). No private API is used. If Claude changes its page, detection may need an update. Reset times are only as accurate as the text Claude shows. Background detection is best effort: some phones restrict background apps, so exclude ClaudeX from battery optimisation.
+
+Google sign-in is blocked inside any WebView by Google. Sign in to Claude with email instead.
+
+## Build and release
+
+Builds run on GitHub Actions (`.github/workflows/android.yml`).
+
+```bash
+git tag android-v1.0.1 && git push origin android-v1.0.1
+```
+
+That builds a signed APK and publishes it as a GitHub Release. Installed apps find it through the update check. Signing uses repository secrets `ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. Keep that key: updates only install over apps signed with the same key.
+
+Local build: open `android/` in Android Studio, or run `gradle assembleRelease` with JDK 17 and Gradle 8.9.
+
+## Layout
+
+```
+android/app/src/main/java/com/anasrizwan/claudex/
+  Hub.kt          accounts, isolated WebViews, status polling, notifications, auto-continue
+  Ui.kt           Compose screens and theme
+  Updater.kt      GitHub Releases update check and install
+  MonitorService.kt  foreground service
+  MainActivity.kt, ClaudexApp.kt, Model.kt
+```

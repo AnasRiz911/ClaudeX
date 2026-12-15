@@ -6,6 +6,11 @@ Created by **Anas Rizwan**. Legal contact: **anasrizz@proton.me**
 
 > Unofficial tool. Not affiliated with or endorsed by Anthropic. You are responsible for using it in line with Anthropic's terms and usage policies.
 
+## Platforms
+
+- **Android** (native, Material Expressive): see [android/README.md](android/README.md). APKs are on [Releases](https://github.com/AnasRiz911/ClaudeX/releases) under tags `android-vX.Y.Z`.
+- **Desktop** (Windows, macOS, Linux, Electron): this folder, tags `vX.Y.Z`.
+
 ## Features
 
 - **Unlimited accounts.** Add as many as you want. Each gets its own isolated sign-in (separate browser session), so you sign in to Claude yourself and ClaudeX never sees or stores your password.

@@ -1,0 +1,331 @@
+package com.anasrizwan.claudex
+
+import android.os.Build
+import android.view.ViewGroup
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.text.DateFormat
+import java.util.Date
+
+@Composable
+fun ClaudexTheme(content: @Composable () -> Unit) {
+    val dark = isSystemInDarkTheme()
+    val ctx = LocalContext.current
+    val scheme = when {
+        Build.VERSION.SDK_INT >= 31 -> if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
+        dark -> darkColorScheme(primary = Color(0xFFE8A27F))
+        else -> lightColorScheme(primary = Color(0xFFC15F3C))
+    }
+    MaterialTheme(
+        colorScheme = scheme,
+        shapes = Shapes(
+            small = RoundedCornerShape(16.dp), medium = RoundedCornerShape(24.dp),
+            large = RoundedCornerShape(32.dp), extraLarge = RoundedCornerShape(40.dp)
+        ),
+        content = content
+    )
+}
+
+@Composable
+private fun stateColor(s: State): Color = when (s) {
+    State.WORKING -> MaterialTheme.colorScheme.tertiary
+    State.READY -> MaterialTheme.colorScheme.primary
+    State.LIMIT -> MaterialTheme.colorScheme.error
+    else -> MaterialTheme.colorScheme.outline
+}
+
+private fun stateLabel(s: State) = when (s) {
+    State.WORKING -> "Working"
+    State.READY -> "Ready"
+    State.LIMIT -> "Limit reached"
+    State.SIGN_IN -> "Sign in needed"
+    State.UNKNOWN -> "Loading"
+}
+
+private fun countdown(ms: Long): String {
+    val s = (ms / 1000).coerceAtLeast(0)
+    val h = s / 3600; val m = (s % 3600) / 60; val sec = s % 60
+    return if (h > 0) "${h}h ${m}m" else "${m}m ${sec}s"
+}
+
+@Composable
+fun App() {
+    var tab by remember { mutableIntStateOf(0) }
+    var showAdd by remember { mutableStateOf(false) }
+    var showCompose by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) { Hub.update = Updater.check() }
+
+    Scaffold(
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(tab == 0, { tab = 0 }, { Icon(Icons.Default.Home, null) }, label = { Text("Dashboard") })
+                NavigationBarItem(tab == 1, { tab = 1 }, { Icon(Icons.Default.AccountCircle, null) }, label = { Text("Claude") })
+                NavigationBarItem(tab == 2, { tab = 2 }, { Icon(Icons.Default.Settings, null) }, label = { Text("Settings") })
+            }
+        },
+        floatingActionButton = {
+            if (tab == 0) ExtendedFloatingActionButton(
+                onClick = { showAdd = true },
+                icon = { Icon(Icons.Default.Add, null) }, text = { Text("Add account") },
+                shape = RoundedCornerShape(24.dp)
+            ) else if (tab == 1 && Hub.activeId != null) ExtendedFloatingActionButton(
+                onClick = { showCompose = true },
+                icon = { Icon(Icons.Default.Edit, null) }, text = { Text("Compose") },
+                shape = RoundedCornerShape(24.dp)
+            )
+        }
+    ) { pad ->
+        Column(Modifier.padding(pad).fillMaxSize()) {
+            if (tab != 2) Switcher(onPick = { Hub.select(it); tab = 1 })
+            when (tab) {
+                0 -> Dashboard(onOpen = { Hub.select(it); tab = 1 })
+                1 -> Browser(onBack = { tab = 0 })
+                else -> SettingsScreen()
+            }
+        }
+    }
+
+    if (showAdd) NameDialog("Add account", "", "Add", { showAdd = false }) { Hub.add(it); showAdd = false; tab = 1 }
+    if (showCompose) ComposeDialog({ showCompose = false }) { text ->
+        Hub.activeId?.let { Hub.insertText(it, text) }; showCompose = false
+    }
+    Hub.update?.let { u ->
+        val ctx = LocalContext.current
+        AlertDialog(
+            onDismissRequest = { Hub.update = null },
+            title = { Text("Update ${u.version} available") },
+            text = { Text(u.notes.ifBlank { "A new version of ClaudeX is ready to install." }.take(600)) },
+            confirmButton = { Button({ Updater.download(ctx, u); Hub.update = null }) { Text("Download and install") } },
+            dismissButton = { TextButton({ Hub.update = null }) { Text("Later") } }
+        )
+    }
+}
+
+@Composable
+private fun Switcher(onPick: (String) -> Unit) {
+    if (Hub.accounts.isEmpty()) return
+    LazyRow(
+        Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        items(Hub.accounts, key = { it.id }) { a ->
+            val active = a.id == Hub.activeId
+            val st = Hub.live[a.id]?.state ?: State.UNKNOWN
+            Row(
+                Modifier.clip(RoundedCornerShape(24.dp))
+                    .background(if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .clickable { onPick(a.id) }
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(Modifier.size(10.dp).clip(CircleShape).background(stateColor(st)))
+                Spacer(Modifier.width(8.dp))
+                Text(a.name, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Dashboard(onOpen: (String) -> Unit) {
+    val now by produceState(System.currentTimeMillis()) { while (true) { value = System.currentTimeMillis(); delay(1000) } }
+    var rename by remember { mutableStateOf<Account?>(null) }
+    var delete by remember { mutableStateOf<Account?>(null) }
+
+    if (Hub.accounts.isEmpty()) {
+        Column(Modifier.fillMaxSize().padding(32.dp), Arrangement.Center, Alignment.CenterHorizontally) {
+            Text("No accounts yet", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold)
+            Spacer(Modifier.height(8.dp))
+            Text("Add your first Claude account, then sign in to it once. Add as many as you like.")
+        }
+        return
+    }
+    LazyColumn(
+        contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 96.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Text("Dashboard", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.ExtraBold)
+        }
+        items(Hub.accounts, key = { it.id }) { a ->
+            val l = Hub.live[a.id] ?: Live()
+            Card(
+                shape = RoundedCornerShape(28.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
+            ) {
+                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(a.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        Surface(shape = RoundedCornerShape(50), color = stateColor(l.state).copy(alpha = 0.18f)) {
+                            Text(stateLabel(l.state), Modifier.padding(12.dp, 6.dp), color = stateColor(l.state), fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    if (l.title.isNotBlank() && l.state != State.SIGN_IN)
+                        Text(l.title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (l.state == State.LIMIT) {
+                        Text(
+                            if (l.resetAt > 0) "Resets in ${countdown(l.resetAt - now)}  (${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(l.resetAt))})"
+                            else "Reset time not shown by Claude",
+                            fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Auto-continue", Modifier.weight(1f))
+                        Switch(a.autoContinue, { Hub.setAuto(a.id, it) })
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        FilledTonalButton({ onOpen(a.id) }, shape = RoundedCornerShape(20.dp)) { Text("Switch") }
+                        Spacer(Modifier.weight(1f))
+                        IconButton({ rename = a }) { Icon(Icons.Default.Edit, "Rename") }
+                        IconButton({ delete = a }) { Icon(Icons.Default.Delete, "Remove") }
+                    }
+                }
+            }
+        }
+    }
+    rename?.let { a -> NameDialog("Rename account", a.name, "Save", { rename = null }) { Hub.rename(a.id, it); rename = null } }
+    delete?.let { a ->
+        AlertDialog(
+            onDismissRequest = { delete = null },
+            title = { Text("Remove ${a.name}?") },
+            text = { Text("This signs it out of ClaudeX and deletes its saved session on this phone. Your Claude account itself is not affected.") },
+            confirmButton = { Button({ Hub.remove(a.id); delete = null }) { Text("Remove") } },
+            dismissButton = { TextButton({ delete = null }) { Text("Cancel") } }
+        )
+    }
+}
+
+@Composable
+private fun Browser(onBack: () -> Unit) {
+    val acc = Hub.accounts.firstOrNull { it.id == Hub.activeId }
+    if (acc == null) {
+        Box(Modifier.fillMaxSize(), Alignment.Center) { Text("Add an account to get started") }
+        return
+    }
+    BackHandler {
+        val w = Hub.view(acc)
+        if (w.canGoBack()) w.goBack() else onBack()
+    }
+    Column(Modifier.fillMaxSize()) {
+        if (!Hub.isolated) Text(
+            "Your WebView is too old for separate sessions. Update Android System WebView so each account stays signed in separately.",
+            Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error
+        )
+        AndroidView(
+            factory = { android.widget.FrameLayout(it) },
+            update = { fl ->
+                val w = Hub.view(acc)
+                if (w.parent !== fl) {
+                    (w.parent as? ViewGroup)?.removeView(w)
+                    fl.removeAllViews()
+                    fl.addView(w, ViewGroup.LayoutParams(-1, -1))
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+}
+
+@Composable
+private fun SettingsScreen() {
+    val ctx = LocalContext.current
+    val uri = LocalUriHandler.current
+    val scope = rememberCoroutineScope()
+    var msg by remember { mutableStateOf("") }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Settings", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.ExtraBold)
+        Card(shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("ClaudeX ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text("Multi-account switcher and live dashboard for Claude.")
+                Button({
+                    msg = "Checking..."
+                    scope.launch {
+                        val u = Updater.latest()
+                        if (u != null && Updater.newer(u.version, BuildConfig.VERSION_NAME)) { Hub.update = u; msg = "" }
+                        else msg = if (u == null) "Could not reach GitHub." else "You are on the latest version."
+                    }
+                }, shape = RoundedCornerShape(20.dp)) { Text("Check for updates") }
+                if (msg.isNotEmpty()) Text(msg)
+            }
+        }
+        Card(shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+            Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Background monitoring", fontWeight = FontWeight.Bold)
+                    Text("Keeps watching sessions so you get reset and finished notifications.", style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(Hub.monitor, { Hub.setMonitor(it) })
+            }
+        }
+        Card(shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("About", fontWeight = FontWeight.Bold)
+                Text("Created by Anas Rizwan")
+                TextButton({ uri.openUri("mailto:anasrizz@proton.me") }) { Text("Legal contact: anasrizz@proton.me") }
+                TextButton({ uri.openUri("https://github.com/AnasRiz911/ClaudeX") }) { Text("Source code on GitHub") }
+                Text(
+                    "Unofficial tool, not affiliated with or endorsed by Anthropic. ClaudeX never sees or stores your password: you sign in inside Claude's own page. Use it in line with Anthropic's terms and usage policies.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NameDialog(title: String, initial: String, ok: String, onDismiss: () -> Unit, onOk: (String) -> Unit) {
+    var v by remember { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { OutlinedTextField(v, { v = it }, label = { Text("Name (e.g. Work, Personal)") }, singleLine = true) },
+        confirmButton = { Button({ onOk(v) }) { Text(ok) } },
+        dismissButton = { TextButton(onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+private fun ComposeDialog(onDismiss: () -> Unit, onInsert: (String) -> Unit) {
+    var v by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Compose") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(v, { v = it }, Modifier.fillMaxWidth().heightIn(min = 160.dp), label = { Text("Message") })
+                Text("Inserted into the chat box. To attach files, tap the + / paperclip in Claude, which opens your phone's file picker.", style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = { Button({ onInsert(v) }, enabled = v.isNotBlank()) { Text("Insert in chat") } },
+        dismissButton = { TextButton(onDismiss) { Text("Cancel") } }
+    )
+}
