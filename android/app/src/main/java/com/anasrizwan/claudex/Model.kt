@@ -32,4 +32,5 @@ data class Live(
     val fiveAt: Long = 0L,
     val weekPct: Float = -1f,   // 7-day usage, percent (-1 = unknown)
     val weekAt: Long = 0L,
+    val usageAt: Long = 0L,     // when the usage numbers were last read from Claude
 )

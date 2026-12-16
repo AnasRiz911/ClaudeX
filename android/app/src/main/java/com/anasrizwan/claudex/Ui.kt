@@ -342,6 +342,20 @@ private fun Overview(now: Long) {
                 fontWeight = FontWeight.SemiBold
             )
             if (usages.isNotEmpty()) UsageRow("Average session usage", usages.average().toFloat(), 0L, now)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FilledTonalButton({ Hub.checkNow() }, enabled = !Hub.checking && Hub.isOnline, shape = RoundedCornerShape(50)) {
+                    Text(if (Hub.checking) "Checking..." else "Check all now")
+                }
+                val seen = Hub.accounts.mapNotNull { Hub.lastSeen[it.id] }
+                Text(
+                    when {
+                        !Hub.isOnline -> "Offline: showing saved details"
+                        seen.isEmpty() -> "Not checked yet"
+                        else -> "Oldest check ${countdown(now - seen.min())} ago"
+                    },
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }
@@ -389,7 +403,7 @@ private fun AccountCard(
                     )
                 }
                 Surface(shape = RoundedCornerShape(50), color = sc.copy(alpha = 0.18f)) {
-                    Text(stateLabel(l.state), Modifier.padding(10.dp, 5.dp), color = sc, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelMedium)
+                    Text(stateLabel(l.state) + if (!Hub.isOnline && l.state != State.UNKNOWN && l.state != State.LIMIT) " · saved" else "", Modifier.padding(10.dp, 5.dp), color = sc, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelMedium)
                 }
                 Box {
                     IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "More") }
@@ -400,6 +414,19 @@ private fun AccountCard(
                         DropdownMenuItem({ Text("Remove account", color = MaterialTheme.colorScheme.error) }, { menu = false; onDelete() })
                     }
                 }
+            }
+            val si = Hub.sessionInfo[a.id]
+            val (sTxt, sCol) = when {
+                si == null -> "Session not verified yet" to MaterialTheme.colorScheme.outline
+                si.first -> "Session active" to MaterialTheme.colorScheme.primary
+                else -> "Session expired, sign in" to MaterialTheme.colorScheme.error
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(sCol))
+                Text(
+                    sTxt + (si?.let { "  ·  checked ${countdown(now - it.second)} ago" + if (!Hub.isOnline) " (saved)" else "" } ?: ""),
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
             UsageBars(l, now)
             if (l.state == State.LIMIT) {
@@ -915,6 +942,10 @@ private fun UsageBars(l: Live, now: Long) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(vertical = 2.dp)) {
         if (l.fivePct >= 0f) UsageRow("Session (5h)", l.fivePct, l.fiveAt, now)
         if (l.weekPct >= 0f) UsageRow("Weekly (7d)", l.weekPct, l.weekAt, now)
+        if (l.usageAt > 0) Text(
+            "Updated ${countdown(now - l.usageAt)} ago" + if (!Hub.isOnline) " · saved" else "",
+            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 
@@ -924,7 +955,11 @@ private fun UsageRow(label: String, pct: Float, resetAt: Long, now: Long) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
-                "${pct.roundToInt()}%" + if (resetAt > now) "  ·  resets in ${countdown(resetAt - now)}" else "",
+                "${pct.roundToInt()}%" + when {
+                    resetAt > now -> "  ·  resets in ${countdown(resetAt - now)} (${resetStamp(resetAt, now)})"
+                    resetAt > 0 -> "  ·  reset at ${resetStamp(resetAt, now)}, refreshing"
+                    else -> ""
+                },
                 style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold
             )
         }
@@ -960,4 +995,11 @@ private fun ConfirmDialog(title: String, text: String, confirm: String, onDismis
         },
         dismissButton = { TextButton(onDismiss) { Text("Cancel") } }
     )
+}
+
+/** Exact reset time: just the clock time today, otherwise date and time. */
+private fun resetStamp(t: Long, now: Long): String {
+    val day = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US)
+    return if (day.format(Date(t)) == day.format(Date(now))) DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(t))
+    else DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(t))
 }

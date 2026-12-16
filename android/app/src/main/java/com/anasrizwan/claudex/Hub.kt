@@ -128,11 +128,28 @@ object Hub {
             ?: accounts.firstOrNull()?.id
         monitor = prefs.getBoolean("monitor", true)
         styling = prefs.getBoolean("style", true)
-        // Show the last known usage bars straight away after a restart.
+        // Remember everything between runs: usage and reset times, last known state and chat, sign-in check.
         accounts.forEach { ac ->
-            prefs.getString("usg_${ac.id}", null)?.split("|")?.takeIf { it.size == 4 }?.let { p ->
-                live[ac.id] = Live(fivePct = p[0].toFloatOrNull() ?: -1f, fiveAt = p[1].toLongOrNull() ?: 0L,
-                    weekPct = p[2].toFloatOrNull() ?: -1f, weekAt = p[3].toLongOrNull() ?: 0L)
+            var l = Live()
+            prefs.getString("usg_${ac.id}", null)?.split("|")?.takeIf { it.size >= 4 }?.let { p ->
+                l = l.copy(
+                    fivePct = p[0].toFloatOrNull() ?: -1f, fiveAt = p[1].toLongOrNull() ?: 0L,
+                    weekPct = p[2].toFloatOrNull() ?: -1f, weekAt = p[3].toLongOrNull() ?: 0L,
+                    usageAt = p.getOrNull(4)?.toLongOrNull() ?: 0L
+                )
+            }
+            prefs.getString("st_${ac.id}", null)?.let { js ->
+                runCatching { JSONObject(js) }.getOrNull()?.let { o ->
+                    val st = runCatching { State.valueOf(o.optString("s")) }.getOrDefault(State.UNKNOWN)
+                    // A saved limit comes back from its own record; a saved "working" cannot be trusted after a restart.
+                    l = l.copy(state = if (st == State.WORKING || st == State.LIMIT) State.READY else st, title = o.optString("t"))
+                    val at = o.optLong("at")
+                    if (at > 0) lastSeen[ac.id] = at
+                }
+            }
+            live[ac.id] = l
+            prefs.getString("sess_${ac.id}", null)?.split("|")?.takeIf { it.size == 2 }?.let {
+                sessionInfo[ac.id] = (it[0] == "1") to (it[1].toLongOrNull() ?: 0L)
             }
         }
         isolated = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
@@ -242,6 +259,7 @@ object Hub {
 
     fun remove(id: String) {
         lastUsed.remove(id); deaths.remove(id); setLim(id, null); pendingFire.remove(id)
+        prefs.edit().remove("st_$id").remove("sess_$id").remove("usg_$id").apply(); sessionInfo.remove(id)
         cancelAlarm(id)
         app.filesDir.listFiles()?.filter { it.name.startsWith("auto_$id") }?.forEach { it.delete() }
         prefs.edit().remove("url_$id").apply()
@@ -275,6 +293,10 @@ object Hub {
     val diag = mutableStateMapOf<String, String>()
     /** When each account's page was last read successfully. */
     val lastSeen = mutableStateMapOf<String, Long>()
+    /** Result of the last sign-in check per account: (session active, when checked). Saved on the device. */
+    val sessionInfo = mutableStateMapOf<String, Pair<Boolean, Long>>()
+    var checking by mutableStateOf(false)
+        private set
     var isOnline by mutableStateOf(true)
         private set
     var styling by mutableStateOf(true)
@@ -473,7 +495,9 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
 
     private val tick = object : Runnable {
         override fun run() {
+            val wasOnline = isOnline
             isOnline = online()
+            if (!wasOnline && isOnline) handler.postDelayed({ checkNow() }, 2500)  // back online: re-check everything
             runCatching { checkLimits(); hydrateLive(); runPending() }.onFailure { CrashLog.saveOnce(app, it) }
             accounts.toList().forEach { a -> runCatching { poll(a.id) }.onFailure { CrashLog.saveOnce(app, it) } }
             ticks++
@@ -498,6 +522,7 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
     private class Lim(val since: Long, val resetAt: Long, val text: String)
 
     private val absent = HashMap<String, Int>()
+    private val lastSave = HashMap<String, Long>()
     private val idle = HashMap<String, Int>()
     private val suppressFinish = HashMap<String, Long>()
     private val waitTries = HashMap<String, Int>()
@@ -572,6 +597,27 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
         }
     }
 
+    private fun setSession(id: String, active: Boolean, at: Long) {
+        sessionInfo[id] = active to at
+        prefs.edit().putString("sess_$id", (if (active) "1" else "0") + "|" + at).apply()
+    }
+
+    /** Checks every account now, one after another: sign-in status, usage and exact reset times. */
+    fun checkNow() {
+        if (!online() || checking) return
+        checking = true
+        val list = accounts.toList()
+        list.forEachIndexed { i, a ->
+            handler.postDelayed({
+                val w = views[a.id] ?: view(a)
+                w.evaluateJavascript("window.__cxAt=0;window.__cxS=0;", null)
+                handler.postDelayed({ runCatching { poll(a.id) } }, 3500)
+                handler.postDelayed({ runCatching { poll(a.id) } }, 6000)
+            }, i * 6500L)
+        }
+        handler.postDelayed({ checking = false }, list.size * 6500L + 3000)
+    }
+
     private fun isoMs(t: String): Long =
         runCatching { java.time.OffsetDateTime.parse(t).toInstant().toEpochMilli() }.getOrDefault(0L)
 
@@ -595,6 +641,9 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
                 " · usage HTTP " + (d?.optInt("st") ?: 0) +
                 (d?.optString("keys")?.takeIf { it.isNotBlank() }?.let { " · fields: $it" } ?: "") +
                 (d?.optString("err")?.takeIf { it.isNotBlank() }?.let { " · error: $it" } ?: "")
+            // Sign-in check: the usage request only succeeds for a signed-in session.
+            val httpSt = d?.optInt("st") ?: 0
+            if (httpSt == 200) setSession(id, true, now) else if (httpSt == 401 || (login && healthy)) setSession(id, false, now)
             if (!healthy) return@evaluateJavascript
             healthyAt[id] = now
             lastSeen[id] = now
@@ -637,7 +686,7 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
                 else -> State.READY
             }
             // Usage numbers read from claude.ai's own usage endpoint by the page itself (approach of Claude Counter, MIT).
-            var fivePct = prev.fivePct; var fiveAt = prev.fiveAt; var weekPct = prev.weekPct; var weekAt = prev.weekAt
+            var fivePct = prev.fivePct; var fiveAt = prev.fiveAt; var weekPct = prev.weekPct; var weekAt = prev.weekAt; var usageAt = prev.usageAt
             s.optJSONObject("usage")?.let { u0 ->
                 val u = u0.optJSONObject("usage") ?: u0
                 u.optJSONObject("five_hour")?.let { w ->
@@ -648,14 +697,20 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
                     val v = w.optDouble("utilization", Double.NaN)
                     if (!v.isNaN()) { weekPct = v.toFloat().coerceIn(0f, 100f); weekAt = isoMs(w.optString("resets_at")) }
                 }
-                if (fivePct != prev.fivePct || weekPct != prev.weekPct || fiveAt != prev.fiveAt || weekAt != prev.weekAt) {
-                    prefs.edit().putString("usg_$id", "$fivePct|$fiveAt|$weekPct|$weekAt").apply()
+                val tt = d?.optLong("t", 0L) ?: 0L
+                if (tt > 0L) usageAt = tt
+                if (fivePct != prev.fivePct || weekPct != prev.weekPct || fiveAt != prev.fiveAt || weekAt != prev.weekAt || usageAt != prev.usageAt) {
+                    prefs.edit().putString("usg_$id", "$fivePct|$fiveAt|$weekPct|$weekAt|$usageAt").apply()
                 }
             }
             val sess = if (fiveAt > now) fiveAt else prev.sessionResetAt
             live[id] = Live(state, s.optString("title"), ra, cur?.text ?: "", sess,
-                if (fivePct >= 0f) fivePct.toInt() else prev.usedPct, cur?.since ?: 0L, fivePct, fiveAt, weekPct, weekAt)
+                if (fivePct >= 0f) fivePct.toInt() else prev.usedPct, cur?.since ?: 0L, fivePct, fiveAt, weekPct, weekAt, usageAt)
 
+            if (state != prev.state || s.optString("title") != prev.title || now - (lastSave[id] ?: 0L) > 60_000) {
+                lastSave[id] = now
+                prefs.edit().putString("st_$id", JSONObject().put("s", state.name).put("t", s.optString("title")).put("at", now).toString()).apply()
+            }
             if (prev.state == State.WORKING && state == State.READY && now > (suppressFinish[id] ?: 0L)) {
                 notify(a, "${a.name}: task finished", s.optString("title").ifBlank { "Claude stopped working." })
                 if (chain.contains(id) || (a.chainAlways && a.prompts.isNotEmpty())) handler.postDelayed({ sendNext(id, 1000) }, 3000)
@@ -882,11 +937,11 @@ var m=t.match(/[^\n]*(usage limit|limit reached|hit your (usage )?limit|reached 
 var ok=!!document.querySelector('[contenteditable="true"],textarea')||t.length>400;
 var err=t.length<1500&&/web page not available|this site can.t be reached|err_[a-z_]+|no internet|check your connection/i.test(t);
 var cxbg=(function(){var el=document.elementFromPoint(Math.floor(window.innerWidth/2),Math.max(0,window.innerHeight-6));while(el){var c=getComputedStyle(el).backgroundColor;if(c&&c!=='transparent'&&!/,\s*0\)$/.test(c))return c;el=el.parentElement;}return '';})();
-function cxFetch(o){fetch('/api/organizations/'+o+'/usage',{credentials:'include'}).then(function(r){window.__cxS=r.status;return r.json();}).then(function(j){window.__cxU=j;window.__cxK=Object.keys(j||{}).join(',');}).catch(function(e){window.__cxE=String(e).slice(0,80);});}
+function cxFetch(o){fetch('/api/organizations/'+o+'/usage',{credentials:'include'}).then(function(r){window.__cxS=r.status;return r.json();}).then(function(j){window.__cxU=j;window.__cxK=Object.keys(j||{}).join(',');window.__cxT=Date.now();}).catch(function(e){window.__cxE=String(e).slice(0,80);});}
 var org=((document.cookie.split('; ').filter(function(r){return r.indexOf('lastActiveOrg=')===0;})[0])||'').split('=')[1];
 if(location.hostname==='claude.ai'&&(!window.__cxAt||Date.now()-window.__cxAt>45000)){window.__cxAt=Date.now();
 if(org){cxFetch(org);}else{fetch('/api/organizations',{credentials:'include'}).then(function(r){return r.json();}).then(function(l){var o=l&&l[0]&&l[0].uuid;if(o){cxFetch(o);}else{window.__cxE='no org';}}).catch(function(e){window.__cxE=String(e).slice(0,80);});}}
-return JSON.stringify({bg:cxbg,usage:window.__cxU||null,diag:{org:!!org,st:window.__cxS||0,keys:window.__cxK||'',err:window.__cxE||''},url:location.href,title:document.title,working:working,cont:cont,ok:ok,err:err,limit:m?m[0].slice(0,300):'',login:/^\/(login|logout)/.test(location.pathname)});
+return JSON.stringify({bg:cxbg,usage:window.__cxU||null,diag:{org:!!org,st:window.__cxS||0,t:window.__cxT||0,keys:window.__cxK||'',err:window.__cxE||''},url:location.href,title:document.title,working:working,cont:cont,ok:ok,err:err,limit:m?m[0].slice(0,300):'',login:/^\/(login|logout)/.test(location.pathname)});
 })()"""
 
     private val USAGE_JS = """(function(){
