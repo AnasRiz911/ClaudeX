@@ -40,3 +40,13 @@
 - New look: floating pill dock replaces the bottom bar, with a springy expanding selection.
 - Springy, wobbly motion: tab transitions, account chips, cards, FAB and dock.
 - Countdown is now an analog clock face (ring = time left, hands = reset time) with large digital digits, replacing the red block.
+
+## Android 1.2.1
+
+- Fix: crash right after an update (background service restart on Android 12+).
+- Fix: headings and text were black on dark background after the new layout.
+- Dock is now a true pill with high-contrast selected item; the add/compose button sits beside it instead of covering cards.
+- Countdown is a small animated clock with a live second hand and compact timer.
+- Attaching a file in Claude opens an in-app sheet (photos, files) instead of the system dialog.
+- Updates download inside the app with a progress bar, then open the installer directly; no notification step.
+- If the app ever crashes, the next start shows the error so it can be copied and fixed.

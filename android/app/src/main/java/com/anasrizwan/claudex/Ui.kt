@@ -1,6 +1,14 @@
 package com.anasrizwan.claudex
 
 import android.os.Build
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -111,76 +119,78 @@ private fun countdown(ms: Long): String {
 @Composable
 fun App() {
     var tab by remember { mutableIntStateOf(0) }
+    var dir by remember { mutableIntStateOf(1) }
     var showAdd by remember { mutableStateOf(false) }
     var showCompose by remember { mutableStateOf(false) }
+    fun go(t: Int) { if (t != tab) { dir = if (t > tab) 1 else -1; tab = t } }
 
     LaunchedEffect(Unit) { Hub.update = Updater.check() }
 
+    val ctx0 = LocalContext.current
+    var crash by remember { mutableStateOf(java.io.File(ctx0.filesDir, "crash.txt").takeIf { it.exists() }?.readText()) }
+    val clip = androidx.compose.ui.platform.LocalClipboardManager.current
+
     val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    Box(Modifier.fillMaxSize().imePadding()) {
-        Column(Modifier.fillMaxSize().statusBarsPadding()) {
-            if (tab != 2) Switcher(onPick = { Hub.select(it); tab = 1 })
-            AnimatedContent(
-                targetState = tab,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                transitionSpec = {
-                    val d = if (targetState > initialState) 1 else -1
-                    (slideInHorizontally(spring<IntOffset>(0.62f, Spring.StiffnessMediumLow)) { it * d / 4 } +
-                        fadeIn(tween(160)) + scaleIn(spring<Float>(0.7f, Spring.StiffnessMedium), 0.94f)) togetherWith
-                        (slideOutHorizontally(spring<IntOffset>(0.8f, Spring.StiffnessMedium)) { -it * d / 4 } +
-                            fadeOut(tween(110)) + scaleOut(spring<Float>(stiffness = Spring.StiffnessMedium), 0.96f))
-                },
-                label = "tab"
-            ) { t ->
-                when (t) {
-                    0 -> Dashboard(onOpen = { Hub.select(it); tab = 1 })
-                    1 -> Box(
-                        Modifier.fillMaxSize()
-                            .then(if (imeOpen) Modifier else Modifier.padding(bottom = 88.dp).navigationBarsPadding())
-                    ) { Browser(onBack = { tab = 0 }) }
-                    else -> SettingsScreen()
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {
+        Box(Modifier.fillMaxSize().imePadding()) {
+            Column(Modifier.fillMaxSize().statusBarsPadding()) {
+                if (tab != 2) Switcher(onPick = { Hub.select(it); go(1) })
+                Springy(tab, dir, Modifier.weight(1f).fillMaxWidth()) {
+                    when (tab) {
+                        0 -> Dashboard(onOpen = { Hub.select(it); go(1) })
+                        1 -> Box(
+                            Modifier.fillMaxSize()
+                                .then(if (imeOpen) Modifier else Modifier.padding(bottom = 88.dp).navigationBarsPadding())
+                        ) { Browser(onBack = { go(0) }) }
+                        else -> SettingsScreen()
+                    }
+                }
+            }
+            AnimatedVisibility(
+                visible = !imeOpen,
+                modifier = Modifier.align(Alignment.BottomCenter),
+                enter = slideInVertically(spring<IntOffset>(0.55f, Spring.StiffnessMediumLow)) { it } + fadeIn(),
+                exit = slideOutVertically { it } + fadeOut()
+            ) {
+                Row(
+                    Modifier.navigationBarsPadding().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Dock(tab) { go(it) }
+                    AnimatedVisibility(
+                        visible = tab == 0 || (tab == 1 && Hub.activeId != null),
+                        enter = scaleIn(spring<Float>(0.4f, Spring.StiffnessMedium)) + fadeIn(),
+                        exit = scaleOut() + fadeOut()
+                    ) {
+                        FloatingActionButton(
+                            onClick = { if (tab == 0) showAdd = true else showCompose = true },
+                            shape = CircleShape
+                        ) { Icon(if (tab == 0) Icons.Default.Add else Icons.Default.Edit, if (tab == 0) "Add account" else "Compose") }
+                    }
                 }
             }
         }
+    }
 
-        val fabVisible = !imeOpen && (tab == 0 || (tab == 1 && Hub.activeId != null))
-        Box(Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 16.dp, bottom = 92.dp)) {
-            AnimatedVisibility(
-                visible = fabVisible,
-                enter = scaleIn(spring<Float>(0.4f, Spring.StiffnessMedium)) + fadeIn(),
-                exit = scaleOut() + fadeOut()
-            ) {
-                ExtendedFloatingActionButton(
-                    onClick = { if (tab == 0) showAdd = true else showCompose = true },
-                    icon = { Icon(if (tab == 0) Icons.Default.Add else Icons.Default.Edit, null) },
-                    text = { Text(if (tab == 0) "Add account" else "Compose") },
-                    shape = RoundedCornerShape(24.dp)
-                )
-            }
-        }
-
-        AnimatedVisibility(
-            visible = !imeOpen,
-            modifier = Modifier.align(Alignment.BottomCenter),
-            enter = slideInVertically(spring<IntOffset>(0.55f, Spring.StiffnessMediumLow)) { it } + fadeIn(),
-            exit = slideOutVertically { it } + fadeOut()
-        ) { Dock(tab) { tab = it } }
+    crash?.let { t ->
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("ClaudeX crashed last time") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("Copy this and send it to be fixed:", style = MaterialTheme.typography.bodySmall)
+                Text(t.take(1800), style = MaterialTheme.typography.bodySmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+            } },
+            confirmButton = { Button({ clip.setText(androidx.compose.ui.text.AnnotatedString(t)) }) { Text("Copy") } },
+            dismissButton = { TextButton({ java.io.File(ctx0.filesDir, "crash.txt").delete(); crash = null }) { Text("Dismiss") } }
+        )
     }
 
     if (showAdd) NameDialog("Add account", "", "Add", { showAdd = false }) { Hub.add(it); showAdd = false; tab = 1 }
     if (showCompose) ComposeDialog({ showCompose = false }) { text ->
         Hub.activeId?.let { Hub.insertText(it, text) }; showCompose = false
     }
-    Hub.update?.let { u ->
-        val ctx = LocalContext.current
-        AlertDialog(
-            onDismissRequest = { Hub.update = null },
-            title = { Text("Update ${u.version} available") },
-            text = { Text(u.notes.ifBlank { "A new version of ClaudeX is ready to install." }.take(600)) },
-            confirmButton = { Button({ Updater.download(ctx, u); Hub.update = null }) { Text("Download and install") } },
-            dismissButton = { TextButton({ Hub.update = null }) { Text("Later") } }
-        )
-    }
+    Hub.update?.let { u -> UpdateDialog(u) }
+    Hub.chooserReq?.let { FileSheet(it) }
 }
 
 @Composable
@@ -496,20 +506,17 @@ private fun clock(ms: Long): String {
 
 @Composable
 private fun ClockBlock(label: String, digits: String, sub: String, fraction: Float, handsAt: Long) {
-    Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
-        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            ClockFace(fraction, handsAt, 104.dp)
-            Spacer(Modifier.width(16.dp))
-            Column {
-                Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(digits, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.ExtraBold)
-                Text(sub, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        ClockFace(fraction, handsAt, 52.dp)
+        Column {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(digits, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
+            Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
 
-/** Analog clock face: ring shows the time left, hands show the time of day it ends. */
+/** Small animated clock: ring = time left, hands = time of day it ends, thin hand sweeps live. */
 @Composable
 private fun ClockFace(fraction: Float, handsAt: Long, size: Dp) {
     val ring = MaterialTheme.colorScheme.primary
@@ -517,21 +524,25 @@ private fun ClockFace(fraction: Float, handsAt: Long, size: Dp) {
     val ink = MaterialTheme.colorScheme.onSurface
     val accent = MaterialTheme.colorScheme.tertiary
     val sweep by animateFloatAsState(fraction, spring(0.6f, Spring.StiffnessLow), label = "sweep")
+    val sec by rememberInfiniteTransition(label = "sec").animateFloat(
+        0f, 360f, infiniteRepeatable(tween(60_000, easing = LinearEasing)), label = "secHand"
+    )
+    val u = size.value
     Canvas(Modifier.size(size)) {
-        val w = 7.dp.toPx()
+        val w = (u / 12f).dp.toPx()
         val arc = Size(this.size.width - w, this.size.height - w)
         val tl = Offset(w / 2, w / 2)
         drawArc(track, -90f, 360f, false, tl, arc, style = Stroke(w, cap = StrokeCap.Round))
         drawArc(ring, -90f, 360f * sweep, false, tl, arc, style = Stroke(w, cap = StrokeCap.Round))
         val c = center
-        val r = this.size.minDimension / 2 - w - 5.dp.toPx()
-        for (i in 0 until 12) {
+        val r = this.size.minDimension / 2 - w - (u / 16f).dp.toPx()
+        for (i in 0 until 12 step 3) {
             val ang = Math.toRadians(i * 30.0 - 90)
-            val len = if (i % 3 == 0) 8.dp.toPx() else 4.dp.toPx()
+            val len = (u / 12f).dp.toPx()
             drawLine(
                 track, Offset(c.x + (r * cos(ang)).toFloat(), c.y + (r * sin(ang)).toFloat()),
                 Offset(c.x + ((r - len) * cos(ang)).toFloat(), c.y + ((r - len) * sin(ang)).toFloat()),
-                strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round
+                strokeWidth = (u / 36f).dp.toPx(), cap = StrokeCap.Round
             )
         }
         val cal = Calendar.getInstance().apply { timeInMillis = handsAt }
@@ -541,10 +552,26 @@ private fun ClockFace(fraction: Float, handsAt: Long, size: Dp) {
             val ang = Math.toRadians(deg - 90)
             drawLine(col, c, Offset(c.x + (len * cos(ang)).toFloat(), c.y + (len * sin(ang)).toFloat()), strokeWidth = sw, cap = StrokeCap.Round)
         }
-        hand(hr * 30, r * 0.5f, ink, 4.dp.toPx())
-        hand(min * 6, r * 0.78f, accent, 3.dp.toPx())
-        drawCircle(ink, 3.dp.toPx(), c)
+        hand(hr * 30, r * 0.5f, ink, (u / 24f).dp.toPx())
+        hand(min * 6, r * 0.78f, ink, (u / 32f).dp.toPx())
+        hand(sec.toDouble(), r * 0.9f, accent, (u / 48f).dp.toPx())
+        drawCircle(ink, (u / 28f).dp.toPx(), c)
     }
+}
+
+/** Plays a springy entrance when the tab changes. Only one tab exists at a time, so the WebView never has two parents. */
+@Composable
+private fun Springy(key: Int, dir: Int, modifier: Modifier, content: @Composable () -> Unit) {
+    val p = remember(key) { Animatable(0f) }
+    LaunchedEffect(key) { p.animateTo(1f, spring(0.55f, Spring.StiffnessMediumLow)) }
+    Box(
+        modifier.graphicsLayer {
+            alpha = p.value.coerceIn(0f, 1f)
+            translationX = (1f - p.value) * dir * 56.dp.toPx()
+            val sc = 0.94f + 0.06f * p.value
+            scaleX = sc; scaleY = sc
+        }
+    ) { content() }
 }
 
 @Composable
@@ -555,39 +582,110 @@ private fun Dock(tab: Int, onTab: (Int) -> Unit) {
         Triple(Icons.Default.Settings, "Settings", 2)
     )
     Surface(
-        modifier = Modifier.navigationBarsPadding().padding(bottom = 12.dp),
-        shape = RoundedCornerShape(36.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 6.dp, shadowElevation = 14.dp
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        tonalElevation = 3.dp, shadowElevation = 16.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Row(
-            Modifier.padding(8.dp).animateContentSize(spring(0.55f, Spring.StiffnessMediumLow)),
-            horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically
+            Modifier.padding(6.dp).animateContentSize(spring(0.6f, Spring.StiffnessMediumLow)),
+            horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically
         ) {
             items.forEach { (icon, label, i) ->
                 val sel = tab == i
-                val scale by animateFloatAsState(if (sel) 1.08f else 1f, spring(0.32f, Spring.StiffnessMedium), label = "dockScale")
-                val bg by animateColorAsState(
-                    if (sel) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                    spring(stiffness = Spring.StiffnessMedium), label = "dockBg"
-                )
+                val scale by animateFloatAsState(if (sel) 1f else 0.94f, spring(0.3f, Spring.StiffnessMedium), label = "dockScale")
+                val bg by animateColorAsState(if (sel) MaterialTheme.colorScheme.primary else Color.Transparent, spring(stiffness = Spring.StiffnessMedium), label = "dockBg")
+                val fg by animateColorAsState(if (sel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant, spring(stiffness = Spring.StiffnessMedium), label = "dockFg")
                 Row(
-                    Modifier.scale(scale).clip(RoundedCornerShape(28.dp)).background(bg)
+                    Modifier.scale(scale).clip(CircleShape).background(bg)
                         .clickable { onTab(i) }
-                        .padding(horizontal = 18.dp, vertical = 14.dp)
+                        .padding(horizontal = if (sel) 18.dp else 14.dp, vertical = 12.dp)
                         .animateContentSize(spring(0.5f, Spring.StiffnessMedium)),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(icon, label, tint = if (sel) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(icon, label, tint = fg)
                     AnimatedVisibility(
                         sel,
                         enter = expandHorizontally(spring<IntSize>(0.5f, Spring.StiffnessMedium)) + fadeIn(),
                         exit = shrinkHorizontally(spring<IntSize>(stiffness = Spring.StiffnessMedium)) + fadeOut()
                     ) {
-                        Text(label, Modifier.padding(start = 8.dp), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer, maxLines = 1)
+                        Text(label, Modifier.padding(start = 8.dp), color = fg, fontWeight = FontWeight.Bold, maxLines = 1)
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun UpdateDialog(u: Updater.Rel) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var progress by remember { mutableFloatStateOf(-1f) }
+    var file by remember { mutableStateOf<java.io.File?>(null) }
+    var msg by remember { mutableStateOf("") }
+    var failed by remember { mutableStateOf(false) }
+    val busy = progress >= 0f && file == null
+    val needPerm = "Allow ClaudeX to install apps on the screen that opened, then come back and tap Install."
+    AlertDialog(
+        onDismissRequest = { if (!busy) Hub.update = null },
+        title = { Text("Update ${u.version} available") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(u.notes.ifBlank { "A new version of ClaudeX is ready to install." }.take(500))
+                if (busy) {
+                    LinearProgressIndicator(progress = { progress }, Modifier.fillMaxWidth())
+                    Text("Downloading ${(progress * 100).toInt()}%")
+                }
+                if (msg.isNotEmpty()) Text(msg, color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = {
+            Button(enabled = !busy, onClick = {
+                val f = file
+                if (f != null) {
+                    if (Updater.installFile(ctx, f)) Hub.update = null else { failed = false; msg = needPerm }
+                } else scope.launch {
+                    msg = ""; failed = false; progress = 0f
+                    try {
+                        val d = Updater.fetch(ctx, u) { progress = it }
+                        file = d; progress = 1f
+                        if (Updater.installFile(ctx, d)) Hub.update = null else msg = needPerm
+                    } catch (e: Exception) {
+                        progress = -1f; failed = true; msg = "Download failed. Check your connection and try again."
+                    }
+                }
+            }) { Text(if (file != null) "Install" else if (failed) "Retry" else "Download and install") }
+        },
+        dismissButton = { TextButton({ Hub.update = null }, enabled = !busy) { Text("Later") } }
+    )
+}
+
+/** Our own attach sheet, shown instead of the system file dialog when Claude asks for a file. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FileSheet(r: Hub.ChooserReq) {
+    val multi = r.params.mode == android.webkit.WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
+    fun finish(list: List<android.net.Uri>) {
+        if (Hub.chooserReq !== r) return
+        Hub.chooserReq = null
+        val l = if (multi) list else list.take(1)
+        r.cb.onReceiveValue(if (l.isEmpty()) null else l.toTypedArray())
+    }
+    val types = r.params.acceptTypes.filter { it.isNotBlank() }.ifEmpty { listOf("*/*") }.toTypedArray()
+    val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { finish(it) }
+    val media = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { finish(it) }
+    ModalBottomSheet(onDismissRequest = { finish(emptyList()) }) {
+        Column(Modifier.navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Attach to Claude", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.ExtraBold)
+            FilledTonalButton(
+                { media.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+                Modifier.fillMaxWidth().height(56.dp), shape = CircleShape
+            ) { Text("Photos and videos", fontWeight = FontWeight.SemiBold) }
+            FilledTonalButton({ files.launch(types) }, Modifier.fillMaxWidth().height(56.dp), shape = CircleShape) {
+                Text("Files and documents", fontWeight = FontWeight.SemiBold)
+            }
+            TextButton({ finish(emptyList()) }, Modifier.fillMaxWidth()) { Text("Cancel") }
         }
     }
 }

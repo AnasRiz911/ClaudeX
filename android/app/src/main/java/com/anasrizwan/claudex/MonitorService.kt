@@ -22,7 +22,14 @@ class MonitorService : Service() {
             .setContentIntent(open)
             .setOngoing(true)
             .build()
-        startForeground(1, n)
+        // The system may restart this service while the app is in the background (for example right after an update).
+        // Android 12+ then refuses foreground starts, which used to crash the app.
+        try {
+            startForeground(1, n)
+        } catch (e: Exception) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         return START_STICKY
     }
 }

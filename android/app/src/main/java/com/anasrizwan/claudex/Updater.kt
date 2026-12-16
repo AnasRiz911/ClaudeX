@@ -8,6 +8,8 @@ import android.content.IntentFilter
 import android.net.Uri
 import android.os.Environment
 import android.provider.Settings
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -90,5 +92,45 @@ object Updater {
             Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         )
+    }
+
+    /** Downloads the APK inside the app and reports progress from 0 to 1. */
+    suspend fun fetch(ctx: Context, rel: Rel, onProgress: (Float) -> Unit): File = withContext(Dispatchers.IO) {
+        val dir = File(ctx.cacheDir, "updates").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
+        val f = File(dir, "ClaudeX-${rel.version}.apk")
+        val c = URL(rel.apkUrl).openConnection() as HttpURLConnection
+        c.connectTimeout = 15_000; c.readTimeout = 30_000
+        val total = c.contentLengthLong
+        c.inputStream.use { i ->
+            f.outputStream().use { o ->
+                val buf = ByteArray(64 * 1024)
+                var read = 0L
+                while (true) {
+                    val n = i.read(buf)
+                    if (n < 0) break
+                    o.write(buf, 0, n)
+                    read += n
+                    if (total > 0) onProgress(read / total.toFloat())
+                }
+            }
+        }
+        f
+    }
+
+    /** Opens the system installer for the downloaded file. Returns false if install permission is still needed. */
+    fun installFile(c: Context, f: File): Boolean {
+        if (!c.packageManager.canRequestPackageInstalls()) {
+            c.startActivity(
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${c.packageName}"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            return false
+        }
+        val uri = FileProvider.getUriForFile(c, "${c.packageName}.files", f)
+        c.startActivity(
+            Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        return true
     }
 }

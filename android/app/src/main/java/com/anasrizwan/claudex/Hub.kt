@@ -65,6 +65,8 @@ object Hub {
     var isolated = true
         private set
 
+    class ChooserReq(val params: WebChromeClient.FileChooserParams, val cb: ValueCallback<Array<Uri>>)
+    var chooserReq by mutableStateOf<ChooserReq?>(null)
     var fileCallback: ValueCallback<Array<Uri>>? = null
     var chooser: ((Intent) -> Unit)? = null
 
@@ -238,11 +240,8 @@ object Hub {
             override fun onShowFileChooser(
                 v: WebView, cb: ValueCallback<Array<Uri>>, p: FileChooserParams
             ): Boolean {
-                val c = chooser
-                if (c == null) { cb.onReceiveValue(null); return true }
-                fileCallback?.onReceiveValue(null)
-                fileCallback = cb
-                c(p.createIntent())
+                chooserReq?.cb?.onReceiveValue(null)
+                chooserReq = ChooserReq(p, cb)
                 return true
             }
         }
