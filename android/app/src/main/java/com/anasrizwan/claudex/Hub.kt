@@ -273,6 +273,8 @@ object Hub {
     val pageBgMap = mutableStateMapOf<String, Int>()
     /** What the app sees per account (page state, usage request result), shown in Settings > Diagnostics. */
     val diag = mutableStateMapOf<String, String>()
+    /** When each account's page was last read successfully. */
+    val lastSeen = mutableStateMapOf<String, Long>()
     var isOnline by mutableStateOf(true)
         private set
     var styling by mutableStateOf(true)
@@ -337,6 +339,12 @@ if(tag)tag.classList.add('cx-composer');
      * Tapping an account name always lands on Claude: if the page is anywhere else (error, other site) it goes to
      * the main Claude page, and tapping the already-open account again returns to the main page too.
      */
+    /** Reloads an account's page, waking it first if it was put to sleep. */
+    fun reload(id: String) {
+        val w = views[id]
+        if (w != null) w.reload() else accounts.firstOrNull { it.id == id }?.let { view(it) }
+    }
+
     fun tapAccount(id: String, onClaudeTab: Boolean) {
         val wasActive = activeId == id
         select(id)
@@ -579,6 +587,7 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
                 (d?.optString("err")?.takeIf { it.isNotBlank() }?.let { " · error: $it" } ?: "")
             if (!healthy) return@evaluateJavascript
             healthyAt[id] = now
+            lastSeen[id] = now
             parseBg(s.optString("bg"))?.let { pageBgMap[id] = it }
             applyStyle(w)
             rememberUrl(id, url)

@@ -97,3 +97,10 @@
 - Fix: dashboard timers now show while offline. Saved limits are loaded onto the dashboard at start and kept up to date without internet; offline accounts show "Offline" instead of "Loading".
 - Usage: the usage request falls back to the organisation list when the cookie is missing, accepts nested replies, and retries every 45 s. Settings has a Diagnostics card per account (page state, org cookie, HTTP status, fields returned). The dashboard says what it is waiting for, and the empty bar track is visible.
 - Fix: the strip behind the dock no longer turns black on pages with a transparent background.
+
+## Android 1.6.0
+
+- New dashboard: overview card (accounts, ready, working, limited, sign-in, next reset across all accounts, average session usage, online state), filter chips, and richer account cards (avatar, chat title, status, usage bars, limit clock, queued steps, workflow state, alarm mode, when it was last checked).
+- The account bar at the top is hidden on the dashboard and only shows on the Claude tab.
+- Each card has a menu: Rename, Reload page, Automation, Remove account.
+- Confirmation before deleting: removing an account (says what will be deleted) and deleting a workflow step.

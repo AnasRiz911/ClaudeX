@@ -49,6 +49,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -140,7 +141,7 @@ fun App() {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {
         Box(Modifier.fillMaxSize().imePadding()) {
             Column(Modifier.fillMaxSize().statusBarsPadding()) {
-                if (tab != 2) Switcher(onPick = { Hub.tapAccount(it, tab == 1); go(1) })
+                if (tab == 1) Switcher(onPick = { Hub.tapAccount(it, tab == 1); go(1) })
                 Springy(tab, dir, Modifier.weight(1f).fillMaxWidth()) {
                     when (tab) {
                         0 -> Dashboard(onOpen = { Hub.tapAccount(it, false); go(1) })
@@ -253,83 +254,194 @@ private fun Dashboard(onOpen: (String) -> Unit) {
     var rename by remember { mutableStateOf<Account?>(null) }
     var delete by remember { mutableStateOf<Account?>(null) }
     var config by remember { mutableStateOf<Account?>(null) }
+    var filter by remember { mutableIntStateOf(0) }
 
     if (Hub.accounts.isEmpty()) {
         Column(Modifier.fillMaxSize().padding(32.dp), Arrangement.Center, Alignment.CenterHorizontally) {
             Text("No accounts yet", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold)
             Spacer(Modifier.height(8.dp))
-            Text("Add your first Claude account, then sign in to it once. Add as many as you like.")
+            Text("Tap + to add your first Claude account, then sign in to it once. Add as many as you like.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         return
     }
+    val shown = Hub.accounts.filter { a ->
+        val st = Hub.live[a.id]?.state ?: State.UNKNOWN
+        when (filter) { 1 -> st == State.READY; 2 -> st == State.WORKING; 3 -> st == State.LIMIT; else -> true }
+    }
     LazyColumn(
-        contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 170.dp),
+        contentPadding = PaddingValues(16.dp, 12.dp, 16.dp, 170.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item { Text("Dashboard", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.ExtraBold) }
+        item { Overview(now) }
         item {
-            Text("Dashboard", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.ExtraBold)
-        }
-        items(Hub.accounts, key = { it.id }) { a ->
-            val l = Hub.live[a.id] ?: Live()
-            Card(
-                modifier = Modifier.animateItem(placementSpec = spring<IntOffset>(0.6f, Spring.StiffnessMediumLow))
-                    .animateContentSize(spring<IntSize>(0.6f, Spring.StiffnessMediumLow)),
-                shape = RoundedCornerShape(28.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
-            ) {
-                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(a.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                        Surface(shape = RoundedCornerShape(50), color = stateColor(l.state).copy(alpha = 0.18f)) {
-                            Text(stateLabel(l.state), Modifier.padding(12.dp, 6.dp), color = stateColor(l.state), fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                    if (l.title.isNotBlank() && l.state != State.SIGN_IN)
-                        Text(l.title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    UsageBars(l, now)
-                    if (l.state == State.LIMIT) {
-                        if (l.resetAt > 0) ClockBlock(
-                            "Resets in", clock(l.resetAt - now),
-                            "at ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(l.resetAt))}",
-                            ((l.resetAt - now) / 18_000_000f).coerceIn(0f, 1f), l.resetAt
-                        ) else ClockBlock(
-                            "Limit hit", clock((now - l.limitSince).coerceAtLeast(0)) + " ago",
-                            "Claude did not show a reset time",
-                            (((now - l.limitSince).coerceAtLeast(0)) % 3_600_000L) / 3_600_000f, now
-                        )
-                    } else if (l.sessionResetAt > now) {
-                        ClockBlock(
-                            "Session resets in", clock(l.sessionResetAt - now),
-                            "at ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(l.sessionResetAt))}" +
-                                if (l.usedPct >= 0) "  ·  ${l.usedPct}% used" else "",
-                            ((l.sessionResetAt - now) / 18_000_000f).coerceIn(0f, 1f), l.sessionResetAt
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Auto-continue", Modifier.weight(1f))
-                        Switch(a.autoContinue, { Hub.setAuto(a.id, it) })
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        FilledTonalButton({ onOpen(a.id) }, shape = RoundedCornerShape(20.dp)) { Text("Switch") }
-                        TextButton({ config = a }) { Text("Automation") }
-                        Spacer(Modifier.weight(1f))
-                        IconButton({ rename = a }) { Icon(Icons.Default.Edit, "Rename") }
-                        IconButton({ delete = a }) { Icon(Icons.Default.Delete, "Remove") }
-                    }
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("All", "Ready", "Working", "Limited").forEachIndexed { i, l ->
+                    FilterChip(filter == i, { filter = i }, { Text(l) }, shape = RoundedCornerShape(50))
                 }
             }
+        }
+        if (shown.isEmpty()) item {
+            Text("No accounts match this filter.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(8.dp))
+        }
+        items(shown, key = { it.id }) { a ->
+            AccountCard(
+                a, Hub.live[a.id] ?: Live(), now,
+                Modifier.animateItem(placementSpec = spring<IntOffset>(0.6f, Spring.StiffnessMediumLow))
+                    .animateContentSize(spring<IntSize>(0.6f, Spring.StiffnessMediumLow)),
+                onOpen = { onOpen(a.id) }, onAutomation = { config = a },
+                onRename = { rename = a }, onReload = { Hub.reload(a.id) }, onDelete = { delete = a }
+            )
         }
     }
     config?.let { a -> ConfigDialog(a.id) { config = null } }
     rename?.let { a -> NameDialog("Rename account", a.name, "Save", { rename = null }) { Hub.rename(a.id, it); rename = null } }
     delete?.let { a ->
-        AlertDialog(
-            onDismissRequest = { delete = null },
-            title = { Text("Remove ${a.name}?") },
-            text = { Text("This signs it out of ClaudeX and deletes its saved session on this phone. Your Claude account itself is not affected.") },
-            confirmButton = { Button({ Hub.remove(a.id); delete = null }) { Text("Remove") } },
-            dismissButton = { TextButton({ delete = null }) { Text("Cancel") } }
-        )
+        ConfirmDialog(
+            "Remove ${a.name}?",
+            "This signs ${a.name} out on this phone and deletes its saved session, " +
+                (if (a.prompts.isNotEmpty()) "${a.prompts.size} saved workflow step(s), " else "") +
+                "alarms and limit data. Your Claude account itself is not affected. This can't be undone.",
+            "Remove", { delete = null }
+        ) { Hub.remove(a.id); delete = null }
+    }
+}
+
+@Composable
+private fun Overview(now: Long) {
+    val lives = Hub.accounts.map { it to (Hub.live[it.id] ?: Live()) }
+    val ready = lives.count { it.second.state == State.READY }
+    val working = lives.count { it.second.state == State.WORKING }
+    val limited = lives.count { it.second.state == State.LIMIT }
+    val signIn = lives.count { it.second.state == State.SIGN_IN }
+    val next = lives.mapNotNull { (a, l) ->
+        val t = if (l.state == State.LIMIT && l.resetAt > now) l.resetAt else if (l.fiveAt > now) l.fiveAt else 0L
+        if (t > 0) a.name to t else null
+    }.minByOrNull { it.second }
+    val usages = lives.map { it.second.fivePct }.filter { it >= 0f }
+    Card(shape = RoundedCornerShape(32.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("${lives.size} account${if (lives.size == 1) "" else "s"}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
+                    Text(
+                        if (Hub.isOnline) "Online" else "Offline, timers keep running",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Box(Modifier.size(12.dp).clip(CircleShape).background(if (Hub.isOnline) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Stat("Ready", ready, MaterialTheme.colorScheme.primary, Modifier.weight(1f))
+                Stat("Working", working, MaterialTheme.colorScheme.tertiary, Modifier.weight(1f))
+                Stat("Limited", limited, MaterialTheme.colorScheme.error, Modifier.weight(1f))
+                if (signIn > 0) Stat("Sign in", signIn, MaterialTheme.colorScheme.outline, Modifier.weight(1f))
+            }
+            if (next != null) Text(
+                "Next reset: ${next.first} in ${countdown(next.second - now)}",
+                fontWeight = FontWeight.SemiBold
+            )
+            if (usages.isNotEmpty()) UsageRow("Average session usage", usages.average().toFloat(), 0L, now)
+        }
+    }
+}
+
+@Composable
+private fun Stat(label: String, n: Int, color: Color, modifier: Modifier) {
+    Surface(modifier, shape = RoundedCornerShape(20.dp), color = color.copy(alpha = 0.16f)) {
+        Column(Modifier.padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("$n", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold, color = color)
+            Text(label, style = MaterialTheme.typography.labelSmall, color = color)
+        }
+    }
+}
+
+@Composable
+private fun Pill(text: String) {
+    Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+        Text(text, Modifier.padding(horizontal = 10.dp, vertical = 5.dp), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+    }
+}
+
+@Composable
+private fun AccountCard(
+    a: Account, l: Live, now: Long, modifier: Modifier,
+    onOpen: () -> Unit, onAutomation: () -> Unit, onRename: () -> Unit, onReload: () -> Unit, onDelete: () -> Unit
+) {
+    var menu by remember { mutableStateOf(false) }
+    val sc = stateColor(l.state)
+    Card(modifier, shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(Modifier.size(44.dp).clip(CircleShape).background(sc.copy(alpha = 0.2f)), contentAlignment = Alignment.Center) {
+                    Text(a.name.take(1).uppercase(), fontWeight = FontWeight.ExtraBold, color = sc, style = MaterialTheme.typography.titleMedium)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(a.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        when {
+                            l.state == State.SIGN_IN -> "Open it and sign in to Claude"
+                            l.title.isNotBlank() -> l.title
+                            else -> "No chat open"
+                        },
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Surface(shape = RoundedCornerShape(50), color = sc.copy(alpha = 0.18f)) {
+                    Text(stateLabel(l.state), Modifier.padding(10.dp, 5.dp), color = sc, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelMedium)
+                }
+                Box {
+                    IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "More") }
+                    DropdownMenu(menu, { menu = false }) {
+                        DropdownMenuItem({ Text("Rename") }, { menu = false; onRename() })
+                        DropdownMenuItem({ Text("Reload page") }, { menu = false; onReload() })
+                        DropdownMenuItem({ Text("Automation") }, { menu = false; onAutomation() })
+                        DropdownMenuItem({ Text("Remove account", color = MaterialTheme.colorScheme.error) }, { menu = false; onDelete() })
+                    }
+                }
+            }
+            UsageBars(l, now)
+            if (l.state == State.LIMIT) {
+                if (l.resetAt > 0) ClockBlock(
+                    "Resets in", clock(l.resetAt - now),
+                    "at ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(l.resetAt))}",
+                    ((l.resetAt - now) / 18_000_000f).coerceIn(0f, 1f), l.resetAt
+                ) else ClockBlock(
+                    "Limit hit", clock((now - l.limitSince).coerceAtLeast(0)) + " ago",
+                    "Claude did not show a reset time",
+                    (((now - l.limitSince).coerceAtLeast(0)) % 3_600_000L) / 3_600_000f, now
+                )
+            } else if (l.sessionResetAt > now && l.fivePct < 0f) {
+                ClockBlock(
+                    "Session resets in", clock(l.sessionResetAt - now),
+                    "at ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(l.sessionResetAt))}",
+                    ((l.sessionResetAt - now) / 18_000_000f).coerceIn(0f, 1f), l.sessionResetAt
+                )
+            }
+            val pills = buildList {
+                if (a.prompts.isNotEmpty()) add("${a.prompts.size} step${if (a.prompts.size == 1) "" else "s"} queued")
+                if (Hub.isRunning(a.id)) add("Workflow running")
+                if (a.chainAlways) add("Chain on")
+                when (a.alarm) { AlarmMode.ONCE -> add("Alarm once"); AlarmMode.EVERY -> add("Alarm every reset"); else -> {} }
+            }
+            if (pills.isNotEmpty()) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) { pills.forEach { Pill(it) } }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Auto-continue", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                Switch(a.autoContinue, { Hub.setAuto(a.id, it) })
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(onOpen, shape = RoundedCornerShape(50)) { Text("Open") }
+                OutlinedButton(onAutomation, shape = RoundedCornerShape(50)) { Text("Automation") }
+                Spacer(Modifier.weight(1f))
+                Text(
+                    Hub.lastSeen[a.id]?.let { "Checked ${countdown(now - it)} ago" } ?: "Not checked yet",
+                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
     }
 }
 
@@ -484,7 +596,15 @@ private fun ConfigDialog(id: String, onDismiss: () -> Unit) {
     var text by remember { mutableStateOf("") }
     var picked by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
     var err by remember { mutableStateOf("") }
+    var delStep by remember { mutableStateOf<Prompt?>(null) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { l -> if (l.isNotEmpty()) picked = (picked + l).distinct().take(6) }
+    delStep?.let { p ->
+        ConfirmDialog(
+            "Delete this step?",
+            "\"${p.text.take(60).ifBlank { "files only" }}\"${if (p.files.isNotEmpty()) " and its ${p.files.size} attached file(s)" else ""} will be deleted from this phone. This can't be undone.",
+            "Delete", { delStep = null }
+        ) { Hub.removePrompt(id, p.id); delStep = null }
+    }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(
             Modifier.verticalScroll(rememberScrollState()).imePadding().navigationBarsPadding()
@@ -548,7 +668,7 @@ private fun ConfigDialog(id: String, onDismiss: () -> Unit) {
                             }
                             IconButton({ Hub.movePrompt(id, p.id, -1) }, enabled = i > 0) { Text("▲") }
                             IconButton({ Hub.movePrompt(id, p.id, 1) }, enabled = i < a.prompts.lastIndex) { Text("▼") }
-                            IconButton({ Hub.removePrompt(id, p.id) }) { Icon(Icons.Default.Delete, "Delete") }
+                            IconButton({ delStep = p }) { Icon(Icons.Default.Delete, "Delete step") }
                         }
                     }
                 }
@@ -827,4 +947,17 @@ private fun UsageBar(pct: Float, modifier: Modifier) {
     Box(modifier.clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f))) {
         Box(Modifier.fillMaxHeight().fillMaxWidth(p).clip(CircleShape).background(col))
     }
+}
+
+@Composable
+private fun ConfirmDialog(title: String, text: String, confirm: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Text(text) },
+        confirmButton = {
+            Button(onConfirm, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError)) { Text(confirm) }
+        },
+        dismissButton = { TextButton(onDismiss) { Text("Cancel") } }
+    )
 }
