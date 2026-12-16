@@ -94,20 +94,30 @@ object Hub {
             if (pa != null) {
                 for (j in 0 until pa.length()) {
                     val q = pa.getJSONObject(j)
-                    ps.add(Prompt(q.getString("id"), q.optString("text"), q.optString("file"), q.optString("mime")))
+                    val fl = ArrayList<PFile>()
+                    val fa = q.optJSONArray("files")
+                    if (fa != null) {
+                        for (k in 0 until fa.length()) {
+                            val f = fa.getJSONObject(k)
+                            fl.add(PFile(f.getString("id"), f.optString("name"), f.optString("mime")))
+                        }
+                    } else if (q.optString("file").isNotBlank()) {
+                        fl.add(PFile(q.getString("id"), q.optString("file"), q.optString("mime")))  // single-file format of 1.1.x
+                    }
+                    ps.add(Prompt(q.getString("id"), q.optString("text"), fl))
                 }
             } else if (o.optString("text").isNotBlank() || o.optString("file").isNotBlank()) {
                 // migrate the single text/file of version 1.0.x into the prompt list
                 val pid = UUID.randomUUID().toString().replace("-", "")
                 val old = File(a.filesDir, "auto_$id")
                 if (old.exists()) old.renameTo(File(a.filesDir, "auto_${id}_$pid"))
-                ps.add(Prompt(pid, o.optString("text"), o.optString("file"), o.optString("mime")))
+                ps.add(Prompt(pid, o.optString("text"), if (o.optString("file").isBlank()) emptyList() else listOf(PFile(pid, o.optString("file"), o.optString("mime")))))
             }
             accounts.add(
                 Account(
                     id = id, name = o.getString("name"), autoContinue = o.optBoolean("auto"),
                     alarm = runCatching { AlarmMode.valueOf(o.optString("alarm", "OFF")) }.getOrDefault(AlarmMode.OFF),
-                    resetSend = o.optBoolean("send"), prompts = ps
+                    resetSend = o.optBoolean("send"), prompts = ps, chainAlways = o.optBoolean("always")
                 )
             )
         }
@@ -138,8 +148,8 @@ object Hub {
         accounts.forEach {
             arr.put(
                 JSONObject().put("id", it.id).put("name", it.name).put("auto", it.autoContinue)
-                    .put("alarm", it.alarm.name).put("send", it.resetSend)
-                    .put("prompts", JSONArray().also { pa -> it.prompts.forEach { q -> pa.put(JSONObject().put("id", q.id).put("text", q.text).put("file", q.fileName).put("mime", q.fileMime)) } })
+                    .put("alarm", it.alarm.name).put("send", it.resetSend).put("always", it.chainAlways)
+                    .put("prompts", JSONArray().also { pa -> it.prompts.forEach { q -> pa.put(JSONObject().put("id", q.id).put("text", q.text).put("files", JSONArray().also { fa -> q.files.forEach { f -> fa.put(JSONObject().put("id", f.id).put("name", f.name).put("mime", f.mime)) } })) } })
             )
         }
         prefs.edit().putString("accounts", arr.toString()).putString("active", activeId).commit()
@@ -178,32 +188,44 @@ object Hub {
     fun rename(id: String, name: String) { if (name.isNotBlank()) edit(id) { it.copy(name = name.trim()) } }
     fun setAuto(id: String, on: Boolean) = edit(id) { it.copy(autoContinue = on) }
 
-    /** Adds a prompt (text and/or one file up to 3 MB) to the account's list. Stored on the device until sent. */
-    fun addPrompt(id: String, text: String, uri: Uri?): Boolean {
-        val pid = UUID.randomUUID().toString().replace("-", "")
-        var name = ""
-        var mime = ""
-        if (uri != null) {
-            val cr = app.contentResolver
-            mime = cr.getType(uri) ?: "application/octet-stream"
-            name = "file"
+    /** Adds a step with text and up to 6 files (3 MB each). Everything stays on the device until the step is sent. */
+    fun addPrompt(id: String, text: String, uris: List<Uri>): Boolean {
+        if (uris.size > 6) return false
+        val written = ArrayList<File>()
+        val files = ArrayList<PFile>()
+        val cr = app.contentResolver
+        for (uri in uris) {
+            val fid = UUID.randomUUID().toString().replace("-", "")
+            val mime = cr.getType(uri) ?: "application/octet-stream"
+            var name = "file"
             cr.query(uri, null, null, null, null)?.use { c ->
                 if (c.moveToFirst()) {
                     val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                     if (i >= 0) name = c.getString(i)
                 }
             }
-            val bytes = runCatching { cr.openInputStream(uri)?.use { it.readBytes() } }.getOrNull() ?: return false
-            if (bytes.size > 3 * 1024 * 1024) return false
-            File(app.filesDir, "auto_${id}_$pid").writeBytes(bytes)
+            val bytes = runCatching { cr.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+            if (bytes == null || bytes.size > 3 * 1024 * 1024) { written.forEach { it.delete() }; return false }
+            val f = File(app.filesDir, "auto_${id}_$fid")
+            f.writeBytes(bytes); written.add(f)
+            files.add(PFile(fid, name, mime))
         }
-        edit(id) { it.copy(prompts = it.prompts + Prompt(pid, text.trim(), name, mime)) }
+        edit(id) { it.copy(prompts = it.prompts + Prompt(UUID.randomUUID().toString().replace("-", ""), text.trim(), files)) }
         return true
     }
 
     fun removePrompt(id: String, pid: String) {
-        File(app.filesDir, "auto_${id}_$pid").delete()
+        accounts.firstOrNull { it.id == id }?.prompts?.firstOrNull { it.id == pid }?.files?.forEach {
+            File(app.filesDir, "auto_${id}_${it.id}").delete()
+        }
         edit(id) { it.copy(prompts = it.prompts.filter { p -> p.id != pid }) }
+    }
+
+    fun movePrompt(id: String, pid: String, delta: Int) = edit(id) { a ->
+        val l = a.prompts.toMutableList()
+        val i = l.indexOfFirst { it.id == pid }
+        val j = i + delta
+        if (i < 0 || j !in l.indices) a else { val t = l[i]; l[i] = l[j]; l[j] = t; a.copy(prompts = l) }
     }
 
     fun remove(id: String) {
@@ -322,16 +344,16 @@ object Hub {
         w.evaluateJavascript(js, null)
     }
 
-    private fun attachFile(id: String, p: Prompt) {
-        val f = File(app.filesDir, "auto_${id}_${p.id}")
-        if (p.fileName.isBlank() || !f.exists()) return
+    private fun attachFile(id: String, pf: PFile) {
+        val f = File(app.filesDir, "auto_${id}_${pf.id}")
+        if (!f.exists()) return
         val b64 = Base64.encodeToString(f.readBytes(), Base64.NO_WRAP)
         val js = """(function(n,m,b){try{var s=atob(b),u=new Uint8Array(s.length);
 for(var k=0;k<s.length;k++)u[k]=s.charCodeAt(k);
 var file=new File([u],n,{type:m});var dt=new DataTransfer();dt.items.add(file);
 var inp=document.querySelector('input[type=file]');if(!inp)return 'nofile';
 inp.files=dt.files;inp.dispatchEvent(new Event('change',{bubbles:true}));return 'ok';}catch(e){return 'err';}})(
-${JSONObject.quote(p.fileName)},${JSONObject.quote(p.fileMime)},'$b64')"""
+${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
         views[id]?.evaluateJavascript(js, null)
     }
 
@@ -393,7 +415,7 @@ ${JSONObject.quote(p.fileName)},${JSONObject.quote(p.fileMime)},'$b64')"""
             if (prev.state == State.LIMIT && (state == State.READY || state == State.WORKING)) onReset(id)
             if (prev.state == State.WORKING && state == State.READY) {
                 notify(a, "${a.name}: task finished", s.optString("title").ifBlank { "Claude stopped working." })
-                if (chain.contains(id)) handler.postDelayed({ sendNext(id, 1000) }, 3000)
+                if (chain.contains(id) || (a.chainAlways && a.prompts.isNotEmpty())) handler.postDelayed({ sendNext(id, 1000) }, 3000)
             }
             // The page keeps showing the old limit banner; reload once the reset time has passed.
             if (state == State.LIMIT && resetAt > 0 && now > resetAt + 5000 && now - (lastReload[id] ?: 0L) > 60_000) {
@@ -458,25 +480,44 @@ ${JSONObject.quote(p.fileName)},${JSONObject.quote(p.fileMime)},'$b64')"""
     }
 
     private val chain = HashSet<String>()
+    private var chainRev by mutableIntStateOf(0)
+
+    private fun chainAdd(id: String) { chain.add(id); chainRev++ }
+    private fun chainDel(id: String) { if (chain.remove(id)) chainRev++ }
+
+    /** True while a workflow is running for this account (observable from the UI). */
+    fun isRunning(id: String): Boolean { chainRev; return chain.contains(id) }
+
+    /** Starts sending the steps now, one after another, each when Claude finishes the previous one. */
+    fun startWorkflow(id: String) {
+        val a = accounts.firstOrNull { it.id == id } ?: return
+        if (a.prompts.isEmpty()) return
+        chainAdd(id)
+        sendNext(id, 1500)
+    }
+
+    fun stopWorkflow(id: String) = chainDel(id)
 
     private fun runResetActions(id: String) {
         val a = accounts.firstOrNull { it.id == id } ?: return
         if (a.prompts.isEmpty()) return
-        if (a.resetSend) chain.add(id) else chain.remove(id)
+        if (a.resetSend) chainAdd(id) else chainDel(id)
         sendNext(id, 4000)
     }
 
-    /** Sends the first saved prompt, removes it from the list, and (with auto-send) continues when Claude finishes answering. */
+    /** Sends the first step (files, then text, then Send), removes it from the list, and continues when Claude finishes. */
     private fun sendNext(id: String, lead: Long) {
         val a = accounts.firstOrNull { it.id == id } ?: return
         val p = a.prompts.firstOrNull()
-        if (p == null) { chain.remove(id); return }
+        if (p == null) { chainDel(id); return }
         if (live[id]?.state == State.LIMIT) return
-        if (!a.resetSend) chain.remove(id)
-        if (p.fileName.isNotBlank()) handler.postDelayed({ attachFile(id, p) }, lead)
-        handler.postDelayed({ if (p.text.isNotBlank()) insertText(id, p.text) }, lead + 3000)
-        if (a.resetSend) handler.postDelayed({ views[id]?.evaluateJavascript(SEND_JS, null) }, lead + 7000)
-        handler.postDelayed({ removePrompt(id, p.id) }, lead + 8000)
+        val send = a.resetSend || chain.contains(id) || a.chainAlways
+        if (!send) chainDel(id)
+        p.files.forEachIndexed { i, f -> handler.postDelayed({ attachFile(id, f) }, lead + i * 3000L) }
+        val t0 = lead + p.files.size * 3000L + 1500
+        handler.postDelayed({ if (p.text.isNotBlank()) insertText(id, p.text) }, t0)
+        if (send) handler.postDelayed({ views[id]?.evaluateJavascript(SEND_JS, null) }, t0 + 3500)
+        handler.postDelayed({ removePrompt(id, p.id) }, t0 + 4500)
     }
 
     private fun alarmPi(id: String): PendingIntent = PendingIntent.getBroadcast(

@@ -430,9 +430,9 @@ private fun SectionCard(title: String, content: @Composable ColumnScope.() -> Un
 private fun ConfigDialog(id: String, onDismiss: () -> Unit) {
     val a = Hub.accounts.firstOrNull { it.id == id } ?: return
     var text by remember { mutableStateOf("") }
-    var picked by remember { mutableStateOf<android.net.Uri?>(null) }
+    var picked by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
     var err by remember { mutableStateOf("") }
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) picked = uri }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { l -> if (l.isNotEmpty()) picked = (picked + l).distinct().take(6) }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(
             Modifier.verticalScroll(rememberScrollState()).imePadding().navigationBarsPadding()
@@ -458,39 +458,59 @@ private fun ConfigDialog(id: String, onDismiss: () -> Unit) {
                 Text("Rings like a system alarm and shows over the lock screen. Once switches itself off after ringing.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
-            SectionCard("Prompts after reset") {
-                Text("Saved on this phone until sent. When the session resets the first prompt is entered, then the rest follow one after another.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            SectionCard("Workflow steps") {
+                val sub = MaterialTheme.colorScheme.onSurfaceVariant
+                Text("Steps are sent one after another and stay on this phone until sent. They start when the session resets, or tap Run now.", style = MaterialTheme.typography.bodySmall, color = sub)
+                val running = Hub.isRunning(id)
+                if (running) {
+                    OutlinedButton({ Hub.stopWorkflow(id) }, Modifier.fillMaxWidth()) { Text("Stop workflow") }
+                    Text("Running: each next step is sent when Claude finishes the current one.", style = MaterialTheme.typography.bodySmall, color = sub)
+                } else {
+                    Button({ Hub.startWorkflow(id) }, Modifier.fillMaxWidth(), enabled = a.prompts.isNotEmpty()) { Text("Run now") }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Press Send automatically", fontWeight = FontWeight.SemiBold)
-                        Text("Off: only the first prompt is typed in and you press Send.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Off: after a reset only the first step is typed in and you press Send.", style = MaterialTheme.typography.bodySmall, color = sub)
                     }
                     Spacer(Modifier.width(12.dp))
                     Switch(a.resetSend, { Hub.edit(id) { a2 -> a2.copy(resetSend = it) } })
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Continue after every finished task", fontWeight = FontWeight.SemiBold)
+                        Text("Sends the next step whenever Claude finishes, no reset needed.", style = MaterialTheme.typography.bodySmall, color = sub)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(a.chainAlways, { Hub.edit(id) { a2 -> a2.copy(chainAlways = it) } })
+                }
                 HorizontalDivider()
-                if (a.prompts.isEmpty()) Text("No prompts yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (a.prompts.isEmpty()) Text("No steps yet.", color = sub)
                 a.prompts.forEachIndexed { i, p ->
                     Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
-                        Row(Modifier.padding(start = 16.dp, top = 6.dp, bottom = 6.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.padding(start = 16.dp, top = 6.dp, bottom = 6.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text("${i + 1}. ${p.text.ifBlank { "(file only)" }}", maxLines = 3, overflow = TextOverflow.Ellipsis)
-                                if (p.fileName.isNotBlank()) Text("Attached: ${p.fileName}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("Step ${i + 1}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                Text(p.text.ifBlank { "(files only)" }, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                if (p.files.isNotEmpty()) Text("${p.files.size} file(s): ${p.files.joinToString { it.name }}", style = MaterialTheme.typography.bodySmall, color = sub, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
+                            IconButton({ Hub.movePrompt(id, p.id, -1) }, enabled = i > 0) { Text("▲") }
+                            IconButton({ Hub.movePrompt(id, p.id, 1) }, enabled = i < a.prompts.lastIndex) { Text("▼") }
                             IconButton({ Hub.removePrompt(id, p.id) }) { Icon(Icons.Default.Delete, "Delete") }
                         }
                     }
                 }
-                OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text("New prompt (e.g. continue)") }, minLines = 2, shape = RoundedCornerShape(20.dp))
+                OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text("New step (e.g. continue)") }, minLines = 2, shape = RoundedCornerShape(20.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedButton({ pick.launch(arrayOf("*/*")) }, Modifier.weight(1f)) {
-                        Text(picked?.lastPathSegment?.substringAfterLast('/') ?: "Attach file", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(if (picked.isEmpty()) "Attach files" else "${picked.size} file(s)", maxLines = 1)
                     }
                     Button({
-                        err = if (Hub.addPrompt(id, text, picked)) "" else "Could not use that file (max 3 MB)."
-                        if (err.isEmpty()) { text = ""; picked = null }
-                    }, Modifier.weight(1f), enabled = text.isNotBlank() || picked != null) { Text("Add to list") }
+                        err = if (Hub.addPrompt(id, text, picked)) "" else "Could not use those files (max 6, 3 MB each)."
+                        if (err.isEmpty()) { text = ""; picked = emptyList() }
+                    }, Modifier.weight(1f), enabled = text.isNotBlank() || picked.isNotEmpty()) { Text("Add step") }
                 }
+                if (picked.isNotEmpty()) TextButton({ picked = emptyList() }) { Text("Clear attached files") }
                 if (err.isNotEmpty()) Text(err, color = MaterialTheme.colorScheme.error)
             }
 

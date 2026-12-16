@@ -56,3 +56,11 @@
 - Fix: crash when running 4 or more accounts. If a WebView's renderer process is killed (usually low memory) the app now survives and reloads that account.
 - At most 3 accounts stay loaded at once; the others sleep and are woken in turns (about every 45 s) so they are still monitored. The account on screen is never put to sleep.
 - On low-memory warnings the app frees every account except the one on screen. Chats reopen where you left off.
+
+## Android 1.3.0
+
+- Each workflow step can carry up to 6 files or photos (3 MB each) plus text. Files are attached one by one, then the text, then Send.
+- Workflow steps can be reordered with up and down buttons.
+- Run now starts the steps immediately, no reset needed; each next step is sent when Claude finishes the current one. Stop workflow cancels it.
+- New switch: continue after every finished task, so the next step is sent whenever Claude finishes.
+- Steps saved in 1.1.x with one file are migrated.

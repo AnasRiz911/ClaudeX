@@ -9,10 +9,14 @@ data class Account(
     val alarm: AlarmMode = AlarmMode.OFF,
     val resetSend: Boolean = false,  // press Send automatically and chain prompts one after another
     val prompts: List<Prompt> = emptyList(),  // saved on the device until sent
+    val chainAlways: Boolean = false,  // send the next step whenever Claude finishes, no reset needed
 )
 
-/** A saved prompt, optionally with one file (stored privately in the app until the prompt is sent). */
-data class Prompt(val id: String, val text: String, val fileName: String = "", val fileMime: String = "")
+/** One attached file, stored privately in the app until its prompt has been sent. */
+data class PFile(val id: String, val name: String, val mime: String)
+
+/** One workflow step: text plus any number of files. */
+data class Prompt(val id: String, val text: String, val files: List<PFile> = emptyList())
 
 enum class State { UNKNOWN, WORKING, READY, LIMIT, SIGN_IN }
 
