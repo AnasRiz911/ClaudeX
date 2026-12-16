@@ -13,6 +13,8 @@ import android.content.Intent
 import android.content.MutableContextWrapper
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.net.Uri
@@ -229,7 +231,7 @@ object Hub {
     }
 
     fun remove(id: String) {
-        lastUsed.remove(id); deaths.remove(id)
+        lastUsed.remove(id); deaths.remove(id); setLim(id, null); pendingFire.remove(id)
         cancelAlarm(id)
         app.filesDir.listFiles()?.filter { it.name.startsWith("auto_$id") }?.forEach { it.delete() }
         prefs.edit().remove("url_$id").apply()
@@ -367,7 +369,8 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
 
     private val tick = object : Runnable {
         override fun run() {
-            accounts.toList().forEach { poll(it.id) }
+            runCatching { checkLimits(); runPending() }.onFailure { CrashLog.saveOnce(app, it) }
+            accounts.toList().forEach { a -> runCatching { poll(a.id) }.onFailure { CrashLog.saveOnce(app, it) } }
             ticks++
             // Every ~45 s wake the account checked longest ago, so sleeping accounts are still monitored.
             if (ticks % 9 == 0 && System.currentTimeMillis() > lowMemUntil) {
@@ -385,46 +388,119 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
         }
     }
 
+    // ---------- limit tracking (kept on the device, independent of the page and the connection) ----------
+
+    private class Lim(val since: Long, val resetAt: Long, val text: String)
+
+    private val absent = HashMap<String, Int>()
+    private val healthyAt = HashMap<String, Long>()
+    private val pendingFire = HashMap<String, Long>()
+    private val ended = HashMap<String, Pair<String, Long>>()
+
+    private fun lim(id: String): Lim? {
+        val s = prefs.getLong("lim_since_$id", 0L)
+        return if (s == 0L) null else Lim(s, prefs.getLong("lim_at_$id", 0L), prefs.getString("lim_text_$id", "") ?: "")
+    }
+
+    private fun setLim(id: String, l: Lim?) {
+        val e = prefs.edit()
+        if (l == null) e.remove("lim_since_$id").remove("lim_at_$id").remove("lim_text_$id")
+        else e.putLong("lim_since_$id", l.since).putLong("lim_at_$id", l.resetAt).putString("lim_text_$id", l.text)
+        e.apply()
+    }
+
+    private fun online(): Boolean {
+        val cm = app.getSystemService(ConnectivityManager::class.java) ?: return true
+        val n = cm.activeNetwork ?: return false
+        return cm.getNetworkCapabilities(n)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    }
+
+    /** A limit with a known reset time ends exactly then, with or without internet. */
+    private fun checkLimits() {
+        val now = System.currentTimeMillis()
+        for (a in accounts.toList()) {
+            val l = lim(a.id) ?: continue
+            if (l.resetAt in 1..now) endLimit(a.id, l)
+        }
+    }
+
+    private fun endLimit(id: String, l: Lim) {
+        setLim(id, null)
+        absent.remove(id)
+        ended[id] = l.text to System.currentTimeMillis()
+        live[id]?.let {
+            live[id] = it.copy(state = if (it.state == State.LIMIT) State.READY else it.state, resetAt = 0L, limitText = "", limitSince = 0L)
+        }
+        views[id]?.reload()
+        onReset(id)
+    }
+
+    /** Prompt actions wait until the phone is online and the account page has loaded properly again. */
+    private fun runPending() {
+        if (pendingFire.isEmpty() || !online()) return
+        val now = System.currentTimeMillis()
+        for ((id, since) in pendingFire.toMap()) {
+            if (now - since > 30 * 60_000) { pendingFire.remove(id); continue }
+            if (views[id] == null) { accounts.firstOrNull { it.id == id }?.let { view(it) }; continue }
+            if ((healthyAt[id] ?: 0L) > since + 4000) { pendingFire.remove(id); runResetActions(id) }
+        }
+    }
+
     private fun poll(id: String) {
         val w = views[id] ?: return
+        if (!online()) return  // offline: keep the last known state; limit timers keep running on their own
         w.evaluateJavascript(STATUS_JS) { raw ->
             val txt = runCatching { JSONTokener(raw).nextValue() as? String }.getOrNull() ?: return@evaluateJavascript
             val s = runCatching { JSONObject(txt) }.getOrNull() ?: return@evaluateJavascript
             val a = accounts.firstOrNull { it.id == id } ?: return@evaluateJavascript
             val now = System.currentTimeMillis()
             val prev = live[id] ?: Live()
+            val url = s.optString("url")
+            val login = s.optBoolean("login")
+            if (s.optBoolean("err") && now - (lastReload[id] ?: 0L) > 30_000) { lastReload[id] = now; w.reload() }
+            // An error page, a blank page or a page still loading says nothing about limits: change nothing.
+            val healthy = url.startsWith("https://claude.ai/") && !s.optBoolean("err") && (s.optBoolean("ok") || login)
+            if (!healthy) return@evaluateJavascript
+            healthyAt[id] = now
+            rememberUrl(id, url)
+
             val limit = s.optString("limit")
-            rememberUrl(id, s.optString("url"))
+            var cur = lim(id)
+            val e = ended[id]
+            val stale = e != null && (now - e.second < 120_000 || (e.first == limit && now - e.second < 15 * 60_000))
+            if (limit.isNotBlank() && !login && !stale) {
+                absent[id] = 0
+                if (cur == null || cur.text != limit) {
+                    var at = parseReset(limit, now)
+                    if (at == 0L && cur != null) at = cur.resetAt
+                    if (at == 0L && prev.sessionResetAt > now) at = prev.sessionResetAt
+                    cur = Lim(cur?.since ?: now, at, limit)
+                    setLim(id, cur)
+                }
+            } else if (cur != null && cur.resetAt == 0L && !login) {
+                // No reset time is known, so trust the page, but only after several clean checks in a row.
+                val n = (absent[id] ?: 0) + 1
+                absent[id] = n
+                if (n >= 4) { endLimit(id, cur); cur = null }
+            }
+            if (cur != null && cur.resetAt == 0L && prev.sessionResetAt > now) {
+                cur = Lim(cur.since, prev.sessionResetAt, cur.text)
+                setLim(id, cur)
+            }
+            val ra = cur?.resetAt ?: 0L
             val state = when {
-                s.optString("url").isBlank() -> State.UNKNOWN
-                s.optBoolean("login") -> State.SIGN_IN
-                limit.isNotBlank() -> State.LIMIT
+                login -> State.SIGN_IN
+                cur != null -> State.LIMIT
                 s.optBoolean("working") -> State.WORKING
                 else -> State.READY
             }
-            var resetAt = 0L
-            if (state == State.LIMIT) {
-                resetAt = if (prev.state == State.LIMIT && prev.limitText == limit && prev.resetAt > 0) prev.resetAt
-                else parseReset(limit, now)
-                if (resetAt == 0L && prev.sessionResetAt > now) resetAt = prev.sessionResetAt
-                if (resetAt == 0L && prev.state == State.LIMIT) resetAt = prev.resetAt
-            }
-            live[id] = Live(state, s.optString("title"), resetAt, limit, prev.sessionResetAt, prev.usedPct,
-                if (state == State.LIMIT) (if (prev.state == State.LIMIT && prev.limitSince > 0) prev.limitSince else now) else 0L)
+            live[id] = Live(state, s.optString("title"), ra, cur?.text ?: "", prev.sessionResetAt, prev.usedPct, cur?.since ?: 0L)
 
-            if (prev.state == State.LIMIT && (state == State.READY || state == State.WORKING)) onReset(id)
             if (prev.state == State.WORKING && state == State.READY) {
                 notify(a, "${a.name}: task finished", s.optString("title").ifBlank { "Claude stopped working." })
                 if (chain.contains(id) || (a.chainAlways && a.prompts.isNotEmpty())) handler.postDelayed({ sendNext(id, 1000) }, 3000)
             }
-            // The page keeps showing the old limit banner; reload once the reset time has passed.
-            if (state == State.LIMIT && resetAt > 0 && now > resetAt + 5000 && now - (lastReload[id] ?: 0L) > 60_000) {
-                lastReload[id] = now
-                w.reload()
-            }
-            if (state == State.LIMIT && resetAt > now && a.alarm != AlarmMode.OFF && scheduled[id] != resetAt) {
-                scheduleAlarm(id, resetAt)
-            }
+            if (state == State.LIMIT && ra > now && a.alarm != AlarmMode.OFF && scheduled[id] != ra) scheduleAlarm(id, ra)
             if (a.autoContinue && s.optBoolean("cont") && now - (lastClick[id] ?: 0L) > 15_000) {
                 lastClick[id] = now
                 w.evaluateJavascript(CLICK_CONTINUE_JS, null)
@@ -476,7 +552,7 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
         val a = accounts.firstOrNull { it.id == id } ?: return
         notify(a, "${a.name}: limit reset", "This account can be used again.")
         fireAlarm(id)
-        runResetActions(id)
+        if (a.prompts.isNotEmpty()) pendingFire[id] = System.currentTimeMillis()
     }
 
     private val chain = HashSet<String>()
@@ -635,7 +711,9 @@ function lab(b){return ((b.getAttribute('aria-label')||'')+' '+(b.innerText||'')
 var working=bs.some(function(b){return /^stop( response| generating)?/i.test(lab(b));});
 var cont=bs.some(function(b){return /^continue${'$'}/i.test((b.innerText||'').trim());});
 var m=t.match(/[^\n]*(usage limit|limit reached|hit your (usage )?limit|reached (your|the) [^\n]{0,20}limit|out of (free )?messages)[^\n]*(\n[^\n]*(reset|until|try again)[^\n]*)?/i);
-return JSON.stringify({url:location.href,title:document.title,working:working,cont:cont,limit:m?m[0].slice(0,300):'',login:/^\/(login|logout)/.test(location.pathname)});
+var ok=!!document.querySelector('[contenteditable="true"],textarea')||t.length>400;
+var err=t.length<1500&&/web page not available|this site can.t be reached|err_[a-z_]+|no internet|check your connection/i.test(t);
+return JSON.stringify({url:location.href,title:document.title,working:working,cont:cont,ok:ok,err:err,limit:m?m[0].slice(0,300):'',login:/^\/(login|logout)/.test(location.pathname)});
 })()"""
 
     private val USAGE_JS = """(function(){

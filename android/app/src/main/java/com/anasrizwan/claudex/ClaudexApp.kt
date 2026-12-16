@@ -9,7 +9,7 @@ class ClaudexApp : Application() {
         // Save the last crash so the app can show it on the next start.
         val prev = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
-            runCatching { File(filesDir, "crash.txt").writeText(e.stackTraceToString().take(6000)) }
+            CrashLog.save(this, e, true)
             prev?.uncaughtException(t, e)
         }
         Hub.init(this)

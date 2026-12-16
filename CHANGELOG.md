@@ -68,3 +68,10 @@
 ## Android 1.3.1
 
 - Fix: crash (SecurityException) when a limit with a known reset time was detected. The exact-alarm permission is now declared, and the app falls back to a normal alarm instead of crashing if Android refuses it.
+
+## Android 1.4.0
+
+- Fix: false "limit reset" notifications. The app now keeps its own saved record of each limit and its reset time. A limit with a known reset time ends exactly then, even offline. Error pages, blank pages and pages still loading never change a limit.
+- With no reset time known, a limit only ends after several clean page checks in a row, and the app ignores the old banner for a while after a reset.
+- While the phone is offline nothing changes state. After a reset, saved prompts wait until the phone is online and the account page has loaded again.
+- Crash reports: after a crash the next start offers Email to developer, Report on GitHub and Copy. The report has only the error, app version and phone model. Handled internal errors are also recorded instead of crashing.

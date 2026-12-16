@@ -129,6 +129,7 @@ fun App() {
     val ctx0 = LocalContext.current
     var crash by remember { mutableStateOf(java.io.File(ctx0.filesDir, "crash.txt").takeIf { it.exists() }?.readText()) }
     val clip = androidx.compose.ui.platform.LocalClipboardManager.current
+    val uriH = LocalUriHandler.current
 
     val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {
@@ -175,13 +176,20 @@ fun App() {
     crash?.let { t ->
         AlertDialog(
             onDismissRequest = { },
-            title = { Text("ClaudeX crashed last time") },
-            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text("Copy this and send it to be fixed:", style = MaterialTheme.typography.bodySmall)
-                Text(t.take(1800), style = MaterialTheme.typography.bodySmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
-            } },
-            confirmButton = { Button({ clip.setText(androidx.compose.ui.text.AnnotatedString(t)) }) { Text("Copy") } },
-            dismissButton = { TextButton({ java.io.File(ctx0.filesDir, "crash.txt").delete(); crash = null }) { Text("Dismiss") } }
+            title = { Text("ClaudeX had a problem") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Please send this report to the developer so it can be fixed. It contains only the error, app version and phone model, no chats or accounts.", style = MaterialTheme.typography.bodySmall)
+                    Button({
+                        runCatching { ctx0.startActivity(CrashLog.emailIntent(t)) }
+                            .onFailure { clip.setText(androidx.compose.ui.text.AnnotatedString(t)) }
+                    }, Modifier.fillMaxWidth()) { Text("Email to developer") }
+                    OutlinedButton({ uriH.openUri(CrashLog.githubUrl(t)) }, Modifier.fillMaxWidth()) { Text("Report on GitHub") }
+                    TextButton({ clip.setText(androidx.compose.ui.text.AnnotatedString(t)) }, Modifier.fillMaxWidth()) { Text("Copy report") }
+                    Text(t.take(900), style = MaterialTheme.typography.bodySmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                }
+            },
+            confirmButton = { TextButton({ CrashLog.file(ctx0).delete(); crash = null }) { Text("Dismiss") } }
         )
     }
 
