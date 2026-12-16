@@ -127,6 +127,13 @@ object Hub {
         activeId = prefs.getString("active", null)?.takeIf { id -> accounts.any { it.id == id } }
             ?: accounts.firstOrNull()?.id
         monitor = prefs.getBoolean("monitor", true)
+        // Show the last known usage bars straight away after a restart.
+        accounts.forEach { ac ->
+            prefs.getString("usg_${ac.id}", null)?.split("|")?.takeIf { it.size == 4 }?.let { p ->
+                live[ac.id] = Live(fivePct = p[0].toFloatOrNull() ?: -1f, fiveAt = p[1].toLongOrNull() ?: 0L,
+                    weekPct = p[2].toFloatOrNull() ?: -1f, weekAt = p[3].toLongOrNull() ?: 0L)
+            }
+        }
         isolated = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
         val nm = a.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CH_EVENTS, "Session events", NotificationManager.IMPORTANCE_HIGH))
@@ -482,6 +489,9 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
         }
     }
 
+    private fun isoMs(t: String): Long =
+        runCatching { java.time.OffsetDateTime.parse(t).toInstant().toEpochMilli() }.getOrDefault(0L)
+
     private fun poll(id: String) {
         val w = views[id] ?: return
         if (!online()) return  // offline: keep the last known state; limit timers keep running on their own
@@ -530,7 +540,24 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
                 s.optBoolean("working") -> State.WORKING
                 else -> State.READY
             }
-            live[id] = Live(state, s.optString("title"), ra, cur?.text ?: "", prev.sessionResetAt, prev.usedPct, cur?.since ?: 0L)
+            // Usage numbers read from claude.ai's own usage endpoint by the page itself (approach of Claude Counter, MIT).
+            var fivePct = prev.fivePct; var fiveAt = prev.fiveAt; var weekPct = prev.weekPct; var weekAt = prev.weekAt
+            s.optJSONObject("usage")?.let { u ->
+                u.optJSONObject("five_hour")?.let { w ->
+                    val v = w.optDouble("utilization", Double.NaN)
+                    if (!v.isNaN()) { fivePct = v.toFloat().coerceIn(0f, 100f); fiveAt = isoMs(w.optString("resets_at")) }
+                }
+                u.optJSONObject("seven_day")?.let { w ->
+                    val v = w.optDouble("utilization", Double.NaN)
+                    if (!v.isNaN()) { weekPct = v.toFloat().coerceIn(0f, 100f); weekAt = isoMs(w.optString("resets_at")) }
+                }
+                if (fivePct != prev.fivePct || weekPct != prev.weekPct || fiveAt != prev.fiveAt || weekAt != prev.weekAt) {
+                    prefs.edit().putString("usg_$id", "$fivePct|$fiveAt|$weekPct|$weekAt").apply()
+                }
+            }
+            val sess = if (fiveAt > now) fiveAt else prev.sessionResetAt
+            live[id] = Live(state, s.optString("title"), ra, cur?.text ?: "", sess,
+                if (fivePct >= 0f) fivePct.toInt() else prev.usedPct, cur?.since ?: 0L, fivePct, fiveAt, weekPct, weekAt)
 
             if (prev.state == State.WORKING && state == State.READY) {
                 notify(a, "${a.name}: task finished", s.optString("title").ifBlank { "Claude stopped working." })
@@ -547,6 +574,7 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
     /** A hidden second page of the same account that reads claude.ai/settings/usage for the session timer. */
     @SuppressLint("SetJavaScriptEnabled")
     private fun probeUsage(id: String) {
+        if ((live[id]?.fivePct ?: -1f) >= 0f) return  // exact numbers already come from the usage endpoint
         val st = live[id]?.state ?: return
         if (st == State.SIGN_IN || st == State.UNKNOWN) return
         val p = probes.getOrPut(id) {
@@ -749,7 +777,9 @@ var cont=bs.some(function(b){return /^continue${'$'}/i.test((b.innerText||'').tr
 var m=t.match(/[^\n]*(usage limit|limit reached|hit your (usage )?limit|reached (your|the) [^\n]{0,20}limit|out of (free )?messages)[^\n]*(\n[^\n]*(reset|until|try again)[^\n]*)?/i);
 var ok=!!document.querySelector('[contenteditable="true"],textarea')||t.length>400;
 var err=t.length<1500&&/web page not available|this site can.t be reached|err_[a-z_]+|no internet|check your connection/i.test(t);
-return JSON.stringify({url:location.href,title:document.title,working:working,cont:cont,ok:ok,err:err,limit:m?m[0].slice(0,300):'',login:/^\/(login|logout)/.test(location.pathname)});
+var org=((document.cookie.split('; ').filter(function(r){return r.indexOf('lastActiveOrg=')===0;})[0])||'').split('=')[1];
+if(org&&location.hostname==='claude.ai'&&(!window.__cxAt||Date.now()-window.__cxAt>60000)){window.__cxAt=Date.now();fetch('/api/organizations/'+org+'/usage',{credentials:'include'}).then(function(r){return r.json();}).then(function(j){window.__cxU=j;}).catch(function(){});}
+return JSON.stringify({usage:window.__cxU||null,url:location.href,title:document.title,working:working,cont:cont,ok:ok,err:err,limit:m?m[0].slice(0,300):'',login:/^\/(login|logout)/.test(location.pathname)});
 })()"""
 
     private val USAGE_JS = """(function(){

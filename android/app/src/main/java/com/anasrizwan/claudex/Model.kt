@@ -28,4 +28,8 @@ data class Live(
     val sessionResetAt: Long = 0L,
     val usedPct: Int = -1,
     val limitSince: Long = 0L,
+    val fivePct: Float = -1f,   // 5-hour session usage, percent (-1 = unknown)
+    val fiveAt: Long = 0L,
+    val weekPct: Float = -1f,   // 7-day usage, percent (-1 = unknown)
+    val weekAt: Long = 0L,
 )

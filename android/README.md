@@ -11,6 +11,7 @@ Created by **Anas Rizwan**. Legal contact: **anasrizz@proton.me**
 - **Unlimited accounts**, each with its own isolated sign-in (AndroidX WebKit profiles). ClaudeX never sees your password.
 - **One-tap switching** from the top switcher row or the dashboard.
 - **Dashboard** per account: Working, Ready, Limit reached or Sign in needed, current chat title, live reset countdown.
+- **Usage bars**: session (5h) and weekly (7d) usage per account, on every account chip and on the dashboard cards, with reset countdowns. Approach credited to [Claude Counter](https://github.com/she-llac/claude-counter) (MIT), see THIRD_PARTY_NOTICES.md.
 - **Notifications** when a limit resets or a task finishes. Tap one to jump to that account.
 - **Auto-continue** (per account, off by default): taps Claude's "Continue" button at most once every 15 seconds.
 - **Compose and upload**: write text and insert it into the chat box; attach files through Claude's own picker (native Android file chooser).

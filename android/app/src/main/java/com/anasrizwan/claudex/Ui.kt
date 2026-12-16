@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import java.util.Calendar
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
@@ -213,17 +214,21 @@ private fun Switcher(onPick: (String) -> Unit) {
         items(Hub.accounts, key = { it.id }) { a ->
             val active = a.id == Hub.activeId
             val st = Hub.live[a.id]?.state ?: State.UNKNOWN
-            Row(
+            val pct = Hub.live[a.id]?.fivePct ?: -1f
+            Column(
                 Modifier.clip(RoundedCornerShape(24.dp))
                     .scale(animateFloatAsState(if (active) 1.06f else 1f, spring(0.38f, Spring.StiffnessMedium), label = "chip").value)
                     .background(animateColorAsState(if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh, spring(stiffness = Spring.StiffnessMedium), label = "chipc").value)
                     .clickable { onPick(a.id) }
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(10.dp).clip(CircleShape).background(stateColor(st)))
                 Spacer(Modifier.width(8.dp))
                 Text(a.name, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+                }
+                Spacer(Modifier.height(6.dp))
+                UsageBar(maxOf(pct, 0f), Modifier.fillMaxWidth().height(4.dp))
             }
         }
     }
@@ -268,6 +273,7 @@ private fun Dashboard(onOpen: (String) -> Unit) {
                     }
                     if (l.title.isNotBlank() && l.state != State.SIGN_IN)
                         Text(l.title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    UsageBars(l, now)
                     if (l.state == State.LIMIT) {
                         if (l.resetAt > 0) ClockBlock(
                             "Resets in", clock(l.resetAt - now),
@@ -384,6 +390,7 @@ private fun SettingsScreen() {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("About", fontWeight = FontWeight.Bold)
                 Text("Created by Anas Rizwan")
+                Text("Usage bars read the same numbers Claude reports, using the approach of Claude Counter (MIT) by she-llac.", style = MaterialTheme.typography.bodySmall)
                 TextButton({ uri.openUri("mailto:anasrizz@proton.me") }) { Text("Legal contact: anasrizz@proton.me") }
                 TextButton({ uri.openUri("https://github.com/AnasRiz911/ClaudeX") }) { Text("Source code on GitHub") }
                 Text(
@@ -738,4 +745,44 @@ private fun ExternalDialog(url: String) {
             }) { Text("Open in browser") }
         }
     )
+}
+
+@Composable
+private fun UsageBars(l: Live, now: Long) {
+    if (l.fivePct < 0f && l.weekPct < 0f) return
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(vertical = 2.dp)) {
+        if (l.fivePct >= 0f) UsageRow("Session (5h)", l.fivePct, l.fiveAt, now)
+        if (l.weekPct >= 0f) UsageRow("Weekly (7d)", l.weekPct, l.weekAt, now)
+    }
+}
+
+@Composable
+private fun UsageRow(label: String, pct: Float, resetAt: Long, now: Long) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "${pct.roundToInt()}%" + if (resetAt > now) "  ·  resets in ${countdown(resetAt - now)}" else "",
+                style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold
+            )
+        }
+        UsageBar(pct, Modifier.fillMaxWidth().height(8.dp))
+    }
+}
+
+/** A rounded progress bar: normal colour, then warm as usage climbs, red near the limit. */
+@Composable
+private fun UsageBar(pct: Float, modifier: Modifier) {
+    val p by animateFloatAsState((pct / 100f).coerceIn(0f, 1f), spring(0.7f, Spring.StiffnessLow), label = "usage")
+    val col by animateColorAsState(
+        when {
+            pct >= 90f -> MaterialTheme.colorScheme.error
+            pct >= 70f -> MaterialTheme.colorScheme.tertiary
+            else -> MaterialTheme.colorScheme.primary
+        },
+        label = "usageColor"
+    )
+    Box(modifier.clip(CircleShape).background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))) {
+        Box(Modifier.fillMaxHeight().fillMaxWidth(p).clip(CircleShape).background(col))
+    }
 }

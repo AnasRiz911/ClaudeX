@@ -80,3 +80,9 @@
 
 - Tapping an account name always lands on Claude: if the account's page is anywhere else it returns to the main Claude page, and tapping the open account again goes to the main page.
 - Only claude.ai opens inside the app. Links to any other site ask "Leave Claude?" with Stay on Claude (default) or Open in browser. Non-web links are blocked.
+
+## Android 1.5.0
+
+- Usage bars: each account chip shows a thin session (5h) bar, and each dashboard card shows Session (5h) and Weekly (7d) bars with percentages and reset countdowns. Numbers come from claude.ai's usage endpoint, read by the signed-in page (approach of Claude Counter, MIT, credited).
+- The last known usage is saved and shown right after a restart.
+- The session reset time from this endpoint also feeds the limit timer when the limit message shows no time.
