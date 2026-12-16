@@ -104,3 +104,11 @@
 - The account bar at the top is hidden on the dashboard and only shows on the Claude tab.
 - Each card has a menu: Rename, Reload page, Automation, Remove account.
 - Confirmation before deleting: removing an account (says what will be deleted) and deleting a workflow step.
+
+## Android 1.6.1
+
+- Fix: false "task finished" notifications. Claude is only treated as finished after about 15 seconds of no activity (it can briefly show no stop button between steps).
+- Reloading or recreating an account's page no longer counts as finishing; finish alerts are ignored for 30 seconds afterwards.
+- An account that is working is never put to sleep to save memory.
+- "Stop" buttons and Claude's streaming marker are both recognised as working.
+- Workflow steps wait for Claude to finish before typing into the page.

@@ -342,7 +342,7 @@ if(tag)tag.classList.add('cx-composer');
     /** Reloads an account's page, waking it first if it was put to sleep. */
     fun reload(id: String) {
         val w = views[id]
-        if (w != null) w.reload() else accounts.firstOrNull { it.id == id }?.let { view(it) }
+        if (w != null) reloadPage(id, w) else accounts.firstOrNull { it.id == id }?.let { view(it) }
     }
 
     fun tapAccount(id: String, onClaudeTab: Boolean) {
@@ -371,7 +371,7 @@ if(tag)tag.classList.add('cx-composer');
     /** Many WebViews at once run the phone out of memory, so only a few stay loaded; the rest sleep and take turns. */
     private fun enforceCap() {
         while (views.size > MAX_LIVE) {
-            val victim = views.keys.filter { it != activeId }.minByOrNull { lastUsed[it] ?: 0L } ?: return
+            val victim = views.keys.filter { it != activeId && live[it]?.state != State.WORKING }.minByOrNull { lastUsed[it] ?: 0L } ?: return
             destroyView(victim)
         }
     }
@@ -386,6 +386,7 @@ if(tag)tag.classList.add('cx-composer');
     @SuppressLint("SetJavaScriptEnabled")
     private fun build(a: Account): WebView = views.getOrPut(a.id) {
         val w = WebView(MutableContextWrapper(app))
+        suppressFinish[a.id] = System.currentTimeMillis() + 30_000
         // Each account gets its own cookie jar / storage, so every sign-in stays separate.
         if (isolated) WebViewCompat.setProfile(w, profile(a.id))
         w.settings.javaScriptEnabled = true
@@ -497,6 +498,15 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
     private class Lim(val since: Long, val resetAt: Long, val text: String)
 
     private val absent = HashMap<String, Int>()
+    private val idle = HashMap<String, Int>()
+    private val suppressFinish = HashMap<String, Long>()
+    private val waitTries = HashMap<String, Int>()
+
+    /** Reloading or recreating a page makes it look idle, so "task finished" is ignored for a while afterwards. */
+    private fun reloadPage(id: String, w: WebView) {
+        suppressFinish[id] = System.currentTimeMillis() + 30_000
+        w.reload()
+    }
     private val healthyAt = HashMap<String, Long>()
     private val pendingFire = HashMap<String, Long>()
     private val ended = HashMap<String, Pair<String, Long>>()
@@ -547,7 +557,7 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
         live[id]?.let {
             live[id] = it.copy(state = if (it.state == State.LIMIT) State.READY else it.state, resetAt = 0L, limitText = "", limitSince = 0L)
         }
-        views[id]?.reload()
+        views[id]?.let { reloadPage(id, it) }
         onReset(id)
     }
 
@@ -576,7 +586,7 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
             val prev = live[id] ?: Live()
             val url = s.optString("url")
             val login = s.optBoolean("login")
-            if (s.optBoolean("err") && now - (lastReload[id] ?: 0L) > 30_000) { lastReload[id] = now; w.reload() }
+            if (s.optBoolean("err") && now - (lastReload[id] ?: 0L) > 30_000) { lastReload[id] = now; reloadPage(id, w) }
             // An error page, a blank page or a page still loading says nothing about limits: change nothing.
             val healthy = url.startsWith("https://claude.ai/") && !s.optBoolean("err") && (s.optBoolean("ok") || login)
             val d = s.optJSONObject("diag")
@@ -616,10 +626,14 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
                 setLim(id, cur)
             }
             val ra = cur?.resetAt ?: 0L
+            val workingNow = s.optBoolean("working")
+            idle[id] = if (workingNow) 0 else (idle[id] ?: 0) + 1
+            // Claude can briefly show no stop button between steps, so WORKING is held for 3 quiet checks (~15 s).
+            val stillWorking = prev.state == State.WORKING && !workingNow && (idle[id] ?: 0) < 3
             val state = when {
                 login -> State.SIGN_IN
                 cur != null -> State.LIMIT
-                s.optBoolean("working") -> State.WORKING
+                workingNow || stillWorking -> State.WORKING
                 else -> State.READY
             }
             // Usage numbers read from claude.ai's own usage endpoint by the page itself (approach of Claude Counter, MIT).
@@ -642,7 +656,7 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
             live[id] = Live(state, s.optString("title"), ra, cur?.text ?: "", sess,
                 if (fivePct >= 0f) fivePct.toInt() else prev.usedPct, cur?.since ?: 0L, fivePct, fiveAt, weekPct, weekAt)
 
-            if (prev.state == State.WORKING && state == State.READY) {
+            if (prev.state == State.WORKING && state == State.READY && now > (suppressFinish[id] ?: 0L)) {
                 notify(a, "${a.name}: task finished", s.optString("title").ifBlank { "Claude stopped working." })
                 if (chain.contains(id) || (a.chainAlways && a.prompts.isNotEmpty())) handler.postDelayed({ sendNext(id, 1000) }, 3000)
             }
@@ -734,6 +748,13 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
         val p = a.prompts.firstOrNull()
         if (p == null) { chainDel(id); return }
         if (live[id]?.state == State.LIMIT) return
+        if (live[id]?.state == State.WORKING) {
+            val n = (waitTries[id] ?: 0) + 1
+            waitTries[id] = n
+            if (n < 240) handler.postDelayed({ sendNext(id, lead) }, 5000)  // wait for Claude to finish (up to ~20 min)
+            return
+        }
+        waitTries.remove(id)
         val send = a.resetSend || chain.contains(id) || a.chainAlways
         if (!send) chainDel(id)
         p.files.forEachIndexed { i, f -> handler.postDelayed({ attachFile(id, f) }, lead + i * 3000L) }
@@ -855,7 +876,7 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
 var t=(document.body&&document.body.innerText)||'';
 var bs=[].slice.call(document.querySelectorAll('button'));
 function lab(b){return ((b.getAttribute('aria-label')||'')+' '+(b.innerText||'')).trim();}
-var working=bs.some(function(b){return /^stop( response| generating)?/i.test(lab(b));});
+var working=bs.some(function(b){return /^stop( response| generating)?/i.test(lab(b))||/\bstop\b/i.test(b.getAttribute('aria-label')||'');})||!!document.querySelector('[data-is-streaming="true"]');
 var cont=bs.some(function(b){return /^continue${'$'}/i.test((b.innerText||'').trim());});
 var m=t.match(/[^\n]*(usage limit|limit reached|hit your (usage )?limit|reached (your|the) [^\n]{0,20}limit|out of (free )?messages)[^\n]*(\n[^\n]*(reset|until|try again)[^\n]*)?/i);
 var ok=!!document.querySelector('[contenteditable="true"],textarea')||t.length>400;
