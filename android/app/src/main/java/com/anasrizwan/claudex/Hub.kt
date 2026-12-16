@@ -206,6 +206,7 @@ object Hub {
     }
 
     fun remove(id: String) {
+        lastUsed.remove(id); deaths.remove(id)
         cancelAlarm(id)
         app.filesDir.listFiles()?.filter { it.name.startsWith("auto_$id") }?.forEach { it.delete() }
         prefs.edit().remove("url_$id").apply()
@@ -224,7 +225,48 @@ object Hub {
     private fun profile(id: String) = "acc_$id"
 
     @SuppressLint("SetJavaScriptEnabled")
-    fun view(a: Account): WebView = views.getOrPut(a.id) {
+    private const val MAX_LIVE = 3
+    private val lastUsed = HashMap<String, Long>()
+    private val deaths = HashMap<String, MutableList<Long>>()
+    private var lowMemUntil = 0L
+    private var ticks = 0
+    /** Bumped when a WebView is destroyed so the screen re-attaches a fresh one. */
+    var rev by mutableIntStateOf(0)
+        private set
+
+    fun view(a: Account): WebView {
+        lastUsed[a.id] = System.currentTimeMillis()
+        val had = views.containsKey(a.id)
+        val w = build(a)
+        if (!had) handler.post { enforceCap() }
+        return w
+    }
+
+    private fun destroyView(id: String) {
+        views.remove(id)?.let { w ->
+            (w.parent as? android.view.ViewGroup)?.removeView(w)
+            runCatching { w.destroy() }
+        }
+        rev++
+    }
+
+    /** Many WebViews at once run the phone out of memory, so only a few stay loaded; the rest sleep and take turns. */
+    private fun enforceCap() {
+        while (views.size > MAX_LIVE) {
+            val victim = views.keys.filter { it != activeId }.minByOrNull { lastUsed[it] ?: 0L } ?: return
+            destroyView(victim)
+        }
+    }
+
+    /** Called by the system when memory is low: keep only the account on screen. */
+    fun trim(level: Int) {
+        if (level < 15) return
+        lowMemUntil = System.currentTimeMillis() + 120_000
+        views.keys.filter { it != activeId }.forEach { destroyView(it) }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun build(a: Account): WebView = views.getOrPut(a.id) {
         val w = WebView(MutableContextWrapper(app))
         // Each account gets its own cookie jar / storage, so every sign-in stays separate.
         if (isolated) WebViewCompat.setProfile(w, profile(a.id))
@@ -235,6 +277,16 @@ object Hub {
         w.isFocusableInTouchMode = true
         w.webViewClient = object : WebViewClient() {
             override fun onPageFinished(v: WebView, url: String) { rememberUrl(a.id, url) }
+
+            // The WebView's renderer process was killed (usually out of memory). Returning true keeps the app alive.
+            override fun onRenderProcessGone(v: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                val now = System.currentTimeMillis()
+                val l = deaths.getOrPut(a.id) { mutableListOf() }
+                l.add(now); l.removeAll { now - it > 60_000 }
+                lowMemUntil = now + 120_000
+                destroyView(a.id)
+                return true
+            }
         }
         w.webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(
@@ -293,6 +345,12 @@ ${JSONObject.quote(p.fileName)},${JSONObject.quote(p.fileMime)},'$b64')"""
     private val tick = object : Runnable {
         override fun run() {
             accounts.toList().forEach { poll(it.id) }
+            ticks++
+            // Every ~45 s wake the account checked longest ago, so sleeping accounts are still monitored.
+            if (ticks % 9 == 0 && System.currentTimeMillis() > lowMemUntil) {
+                val sleeper = accounts.filter { it.id !in views }.minByOrNull { lastUsed[it.id] ?: 0L }
+                if (sleeper != null) view(sleeper)
+            }
             handler.postDelayed(this, 5000)
         }
     }

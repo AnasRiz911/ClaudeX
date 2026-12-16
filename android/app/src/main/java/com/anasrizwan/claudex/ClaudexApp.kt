@@ -14,4 +14,9 @@ class ClaudexApp : Application() {
         }
         Hub.init(this)
     }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        Hub.trim(level)
+    }
 }

@@ -324,6 +324,7 @@ private fun Browser(onBack: () -> Unit) {
         AndroidView(
             factory = { android.widget.FrameLayout(it) },
             update = { fl ->
+                @Suppress("UNUSED_VARIABLE") val r = Hub.rev
                 val w = Hub.view(acc)
                 if (w.parent !== fl) {
                     (w.parent as? ViewGroup)?.removeView(w)
