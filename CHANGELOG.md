@@ -86,3 +86,8 @@
 - Usage bars: each account chip shows a thin session (5h) bar, and each dashboard card shows Session (5h) and Weekly (7d) bars with percentages and reset countdowns. Numbers come from claude.ai's usage endpoint, read by the signed-in page (approach of Claude Counter, MIT, credited).
 - The last known usage is saved and shown right after a restart.
 - The session reset time from this endpoint also feeds the limit timer when the limit message shows no time.
+
+## Android 1.5.1
+
+- The area behind the floating dock on the Claude tab now takes Claude's own page colour, so the page seems to continue under the dock instead of a flat dark strip.
+- Page styling injected into claude.ai: rounder, softer message box with an app-coloured focus border, app-coloured caret and selection, hidden scrollbars. New Settings switch "Match Claude to the app" turns it off.

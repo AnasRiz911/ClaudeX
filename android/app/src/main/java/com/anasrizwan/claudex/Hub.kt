@@ -127,6 +127,7 @@ object Hub {
         activeId = prefs.getString("active", null)?.takeIf { id -> accounts.any { it.id == id } }
             ?: accounts.firstOrNull()?.id
         monitor = prefs.getBoolean("monitor", true)
+        styling = prefs.getBoolean("style", true)
         // Show the last known usage bars straight away after a restart.
         accounts.forEach { ac ->
             prefs.getString("usg_${ac.id}", null)?.split("|")?.takeIf { it.size == 4 }?.let { p ->
@@ -267,6 +268,52 @@ object Hub {
     var rev by mutableIntStateOf(0)
         private set
 
+    /** Per-account page background colour (ARGB), so the area behind the dock matches Claude's page. */
+    val pageBgMap = mutableStateMapOf<String, Int>()
+    var styling by mutableStateOf(true)
+        private set
+    private var themeCss = ""
+
+    fun toggleStyling(on: Boolean) { styling = on; prefs.edit().putBoolean("style", on).apply() }
+
+    /** Builds the CSS that restyles Claude's page with the app's colours (Material Expressive: big radii, tonal, soft shadow). */
+    fun setTheme(primary: Int, outline: Int) {
+        fun hex(c: Int) = String.format("#%06X", c and 0xFFFFFF)
+        themeCss = """:root{--cx-primary:${hex(primary)};--cx-outline:${hex(outline)};}
+::selection{background:color-mix(in srgb,var(--cx-primary) 35%,transparent)!important}
+*{-webkit-tap-highlight-color:transparent;scrollbar-width:none}
+::-webkit-scrollbar{display:none}
+html{overscroll-behavior:none}
+[contenteditable="true"],textarea{caret-color:var(--cx-primary)}
+.cx-composer{border-radius:28px!important;border:1px solid color-mix(in srgb,var(--cx-outline) 55%,transparent)!important;box-shadow:0 8px 28px rgba(0,0,0,.28)!important;transition:box-shadow .25s,border-color .25s}
+.cx-composer:focus-within{border-color:var(--cx-primary)!important;box-shadow:0 10px 34px rgba(0,0,0,.38)!important}"""
+    }
+
+    private fun styleJs(css: String): String = """(function(css){
+var st=document.getElementById('cx-style');
+if(!st){st=document.createElement('style');st.id='cx-style';(document.head||document.documentElement).appendChild(st);}
+if(st.textContent!==css)st.textContent=css;
+var ed=document.querySelector('div[contenteditable="true"],textarea');
+var tag=null;
+if(ed){var el=ed;for(var i=0;i<8&&el&&el!==document.body;i++){el=el.parentElement;if(!el)break;var cs=getComputedStyle(el);
+if(parseFloat(cs.borderTopLeftRadius)>=8&&(cs.boxShadow!=='none'||parseFloat(cs.borderTopWidth)>0)){tag=el;break;}}}
+[].slice.call(document.querySelectorAll('.cx-composer')).forEach(function(x){if(x!==tag)x.classList.remove('cx-composer');});
+if(tag)tag.classList.add('cx-composer');
+})(${JSONObject.quote(css)})"""
+
+    private val UNSTYLE_JS = """(function(){var st=document.getElementById('cx-style');if(st)st.remove();
+[].slice.call(document.querySelectorAll('.cx-composer')).forEach(function(x){x.classList.remove('cx-composer');});})()"""
+
+    private fun applyStyle(w: WebView) {
+        w.evaluateJavascript(if (styling && themeCss.isNotBlank()) styleJs(themeCss) else UNSTYLE_JS, null)
+    }
+
+    private fun parseBg(c: String): Int? {
+        val m = Regex("rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)").find(c) ?: return null
+        if ((m.groupValues[4].toFloatOrNull() ?: 1f) < 0.5f) return null
+        return android.graphics.Color.rgb(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt())
+    }
+
     /** A link that leaves claude.ai, waiting for the user to choose Stay or Open in browser. */
     var external by mutableStateOf<String?>(null)
 
@@ -334,7 +381,7 @@ object Hub {
         w.isFocusable = true
         w.isFocusableInTouchMode = true
         w.webViewClient = object : WebViewClient() {
-            override fun onPageFinished(v: WebView, url: String) { rememberUrl(a.id, url) }
+            override fun onPageFinished(v: WebView, url: String) { rememberUrl(a.id, url); applyStyle(v) }
 
             // Only claude.ai opens inside the app. Anything else asks first; odd schemes are blocked.
             override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
@@ -508,6 +555,8 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
             val healthy = url.startsWith("https://claude.ai/") && !s.optBoolean("err") && (s.optBoolean("ok") || login)
             if (!healthy) return@evaluateJavascript
             healthyAt[id] = now
+            parseBg(s.optString("bg"))?.let { pageBgMap[id] = it }
+            applyStyle(w)
             rememberUrl(id, url)
 
             val limit = s.optString("limit")
@@ -777,9 +826,10 @@ var cont=bs.some(function(b){return /^continue${'$'}/i.test((b.innerText||'').tr
 var m=t.match(/[^\n]*(usage limit|limit reached|hit your (usage )?limit|reached (your|the) [^\n]{0,20}limit|out of (free )?messages)[^\n]*(\n[^\n]*(reset|until|try again)[^\n]*)?/i);
 var ok=!!document.querySelector('[contenteditable="true"],textarea')||t.length>400;
 var err=t.length<1500&&/web page not available|this site can.t be reached|err_[a-z_]+|no internet|check your connection/i.test(t);
+var cxbg=(function(){var c=getComputedStyle(document.body).backgroundColor;if(!c||c==='transparent'||c.replace(/\\s/g,'').slice(-3)===',0)')c=getComputedStyle(document.documentElement).backgroundColor;return c;})();
 var org=((document.cookie.split('; ').filter(function(r){return r.indexOf('lastActiveOrg=')===0;})[0])||'').split('=')[1];
 if(org&&location.hostname==='claude.ai'&&(!window.__cxAt||Date.now()-window.__cxAt>60000)){window.__cxAt=Date.now();fetch('/api/organizations/'+org+'/usage',{credentials:'include'}).then(function(r){return r.json();}).then(function(j){window.__cxU=j;}).catch(function(){});}
-return JSON.stringify({usage:window.__cxU||null,url:location.href,title:document.title,working:working,cont:cont,ok:ok,err:err,limit:m?m[0].slice(0,300):'',login:/^\/(login|logout)/.test(location.pathname)});
+return JSON.stringify({bg:cxbg,usage:window.__cxU||null,url:location.href,title:document.title,working:working,cont:cont,ok:ok,err:err,limit:m?m[0].slice(0,300):'',login:/^\/(login|logout)/.test(location.pathname)});
 })()"""
 
     private val USAGE_JS = """(function(){

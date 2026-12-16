@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import java.util.Calendar
+import androidx.compose.ui.graphics.toArgb
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -126,6 +127,9 @@ fun App() {
     fun go(t: Int) { if (t != tab) { dir = if (t > tab) 1 else -1; tab = t } }
 
     LaunchedEffect(Unit) { Hub.update = Updater.check() }
+    val themePrimary = MaterialTheme.colorScheme.primary.toArgb()
+    val themeOutline = MaterialTheme.colorScheme.outline.toArgb()
+    LaunchedEffect(themePrimary, themeOutline) { Hub.setTheme(themePrimary, themeOutline) }
 
     val ctx0 = LocalContext.current
     var crash by remember { mutableStateOf(java.io.File(ctx0.filesDir, "crash.txt").takeIf { it.exists() }?.readText()) }
@@ -140,10 +144,19 @@ fun App() {
                 Springy(tab, dir, Modifier.weight(1f).fillMaxWidth()) {
                     when (tab) {
                         0 -> Dashboard(onOpen = { Hub.tapAccount(it, false); go(1) })
-                        1 -> Box(
-                            Modifier.fillMaxSize()
-                                .then(if (imeOpen) Modifier else Modifier.padding(bottom = 88.dp).navigationBarsPadding())
-                        ) { Browser(onBack = { go(0) }) }
+                        1 -> {
+                            // The strip behind the floating dock takes Claude's own page colour, so the page seems to continue under it.
+                            val pageBg by animateColorAsState(
+                                Hub.pageBgMap[Hub.activeId]?.let { Color(it) } ?: MaterialTheme.colorScheme.background,
+                                tween(250), label = "pageBg"
+                            )
+                            Box(Modifier.fillMaxSize().background(pageBg)) {
+                                Box(
+                                    Modifier.fillMaxSize()
+                                        .then(if (imeOpen) Modifier else Modifier.padding(bottom = 88.dp).navigationBarsPadding())
+                                ) { Browser(onBack = { go(0) }) }
+                            }
+                        }
                         else -> SettingsScreen()
                     }
                 }
@@ -384,6 +397,15 @@ private fun SettingsScreen() {
                     Text("Keeps watching sessions so you get reset and finished notifications.", style = MaterialTheme.typography.bodySmall)
                 }
                 Switch(Hub.monitor, { Hub.toggleMonitor(it) })
+            }
+        }
+        Card(shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+            Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Match Claude to the app", fontWeight = FontWeight.Bold)
+                    Text("Rounds and softens the message box and tints the page with the app colour. Turn off if Claude looks wrong.", style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(Hub.styling, { Hub.toggleStyling(it) })
             }
         }
         Card(shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
