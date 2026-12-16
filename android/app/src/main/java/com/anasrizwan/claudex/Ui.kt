@@ -732,7 +732,7 @@ private fun ExternalDialog(url: String) {
         dismissButton = {
             TextButton({
                 runCatching {
-                    ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
                 Hub.external = null
             }) { Text("Open in browser") }
