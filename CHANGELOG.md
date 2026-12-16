@@ -50,3 +50,9 @@
 - Attaching a file in Claude opens an in-app sheet (photos, files) instead of the system dialog.
 - Updates download inside the app with a progress bar, then open the installer directly; no notification step.
 - If the app ever crashes, the next start shows the error so it can be copied and fixed.
+
+## Android 1.2.2
+
+- Fix: crash when running 4 or more accounts. If a WebView's renderer process is killed (usually low memory) the app now survives and reloads that account.
+- At most 3 accounts stay loaded at once; the others sleep and are woken in turns (about every 45 s) so they are still monitored. The account on screen is never put to sleep.
+- On low-memory warnings the app frees every account except the one on screen. Chats reopen where you left off.

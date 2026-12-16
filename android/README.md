@@ -21,6 +21,10 @@ Created by **Anas Rizwan**. Legal contact: **anasrizz@proton.me**
 
 Download the latest `ClaudeX-android-X.Y.Z.apk` from [Releases](https://github.com/AnasRiz911/ClaudeX/releases) (tags `android-vX.Y.Z`) and allow installs from this source. Requires Android 8.0+ and a recent Android System WebView (110+ for separate sessions).
 
+## Memory and many accounts
+
+Each loaded account is a full browser. To avoid out-of-memory crashes at most 3 stay loaded; the rest sleep (their last known status stays on the dashboard) and wake in turns about every 45 seconds. Sleeping accounts reopen on their last chat page.
+
 ## How status detection works
 
 The app reads visible text and controls of each claude.ai page (stop button, limit message, Continue button). No private API is used. If Claude changes its page, detection may need an update. Reset times are only as accurate as the text Claude shows. Background detection is best effort: some phones restrict background apps, so exclude ClaudeX from battery optimisation.
