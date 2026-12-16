@@ -135,10 +135,10 @@ fun App() {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {
         Box(Modifier.fillMaxSize().imePadding()) {
             Column(Modifier.fillMaxSize().statusBarsPadding()) {
-                if (tab != 2) Switcher(onPick = { Hub.select(it); go(1) })
+                if (tab != 2) Switcher(onPick = { Hub.tapAccount(it, tab == 1); go(1) })
                 Springy(tab, dir, Modifier.weight(1f).fillMaxWidth()) {
                     when (tab) {
-                        0 -> Dashboard(onOpen = { Hub.select(it); go(1) })
+                        0 -> Dashboard(onOpen = { Hub.tapAccount(it, false); go(1) })
                         1 -> Box(
                             Modifier.fillMaxSize()
                                 .then(if (imeOpen) Modifier else Modifier.padding(bottom = 88.dp).navigationBarsPadding())
@@ -199,6 +199,7 @@ fun App() {
     }
     Hub.update?.let { u -> UpdateDialog(u) }
     Hub.chooserReq?.let { FileSheet(it) }
+    Hub.external?.let { ExternalDialog(it) }
 }
 
 @Composable
@@ -717,4 +718,24 @@ private fun FileSheet(r: Hub.ChooserReq) {
             TextButton({ finish(emptyList()) }, Modifier.fillMaxWidth()) { Text("Cancel") }
         }
     }
+}
+
+@Composable
+private fun ExternalDialog(url: String) {
+    val ctx = LocalContext.current
+    val host = runCatching { android.net.Uri.parse(url).host }.getOrNull() ?: url
+    AlertDialog(
+        onDismissRequest = { Hub.external = null },
+        title = { Text("Leave Claude?") },
+        text = { Text("This link goes to $host, which is outside Claude. Stay here to keep your sessions safe, or open it in your browser instead.") },
+        confirmButton = { Button({ Hub.external = null }) { Text("Stay on Claude") } },
+        dismissButton = {
+            TextButton({
+                runCatching {
+                    ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+                Hub.external = null
+            }) { Text("Open in browser") }
+        }
+    )
 }

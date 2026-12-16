@@ -75,3 +75,8 @@
 - With no reset time known, a limit only ends after several clean page checks in a row, and the app ignores the old banner for a while after a reset.
 - While the phone is offline nothing changes state. After a reset, saved prompts wait until the phone is online and the account page has loaded again.
 - Crash reports: after a crash the next start offers Email to developer, Report on GitHub and Copy. The report has only the error, app version and phone model. Handled internal errors are also recorded instead of crashing.
+
+## Android 1.4.1
+
+- Tapping an account name always lands on Claude: if the account's page is anywhere else it returns to the main Claude page, and tapping the open account again goes to the main page.
+- Only claude.ai opens inside the app. Links to any other site ask "Leave Claude?" with Stay on Claude (default) or Open in browser. Non-web links are blocked.

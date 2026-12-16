@@ -26,6 +26,7 @@ import android.util.Base64
 import android.view.ViewGroup
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -259,6 +260,31 @@ object Hub {
     var rev by mutableIntStateOf(0)
         private set
 
+    /** A link that leaves claude.ai, waiting for the user to choose Stay or Open in browser. */
+    var external by mutableStateOf<String?>(null)
+
+    private fun isClaudeHost(h: String?): Boolean {
+        val x = h?.lowercase() ?: return false
+        return x == "claude.ai" || x.endsWith(".claude.ai")
+    }
+
+    fun isClaudeUrl(u: String?): Boolean {
+        if (u == null) return false
+        val p = Uri.parse(u)
+        return p.scheme == "https" && isClaudeHost(p.host)
+    }
+
+    /**
+     * Tapping an account name always lands on Claude: if the page is anywhere else (error, other site) it goes to
+     * the main Claude page, and tapping the already-open account again returns to the main page too.
+     */
+    fun tapAccount(id: String, onClaudeTab: Boolean) {
+        val wasActive = activeId == id
+        select(id)
+        val w = views[id] ?: return  // a new page opens on the last chat or the main page
+        if (!isClaudeUrl(w.url) || (wasActive && onClaudeTab)) w.loadUrl(HOME)
+    }
+
     fun view(a: Account): WebView {
         lastUsed[a.id] = System.currentTimeMillis()
         val had = views.containsKey(a.id)
@@ -302,6 +328,16 @@ object Hub {
         w.isFocusableInTouchMode = true
         w.webViewClient = object : WebViewClient() {
             override fun onPageFinished(v: WebView, url: String) { rememberUrl(a.id, url) }
+
+            // Only claude.ai opens inside the app. Anything else asks first; odd schemes are blocked.
+            override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
+                if (!request.isForMainFrame) return false
+                val u = request.url
+                if (u.scheme != "https" && u.scheme != "http") return true
+                if (isClaudeHost(u.host)) return false
+                external = u.toString()
+                return true
+            }
 
             // The WebView's renderer process was killed (usually out of memory). Returning true keeps the app alive.
             override fun onRenderProcessGone(v: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
