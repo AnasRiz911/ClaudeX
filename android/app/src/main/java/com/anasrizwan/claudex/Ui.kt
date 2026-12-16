@@ -109,7 +109,7 @@ private fun stateLabel(s: State) = when (s) {
     State.READY -> "Ready"
     State.LIMIT -> "Limit reached"
     State.SIGN_IN -> "Sign in needed"
-    State.UNKNOWN -> "Loading"
+    State.UNKNOWN -> if (Hub.isOnline) "Loading" else "Offline"
 }
 
 private fun countdown(ms: Long): String {
@@ -375,6 +375,20 @@ private fun SettingsScreen() {
     var msg by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Settings", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.ExtraBold)
+        Card(shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Diagnostics", fontWeight = FontWeight.Bold)
+                Text(if (Hub.isOnline) "Phone is online." else "Phone is offline: timers keep running from saved limits.", style = MaterialTheme.typography.bodySmall)
+                if (Hub.accounts.isEmpty()) Text("No accounts yet.", style = MaterialTheme.typography.bodySmall)
+                Hub.accounts.forEach { a ->
+                    Column {
+                        Text(a.name, fontWeight = FontWeight.SemiBold)
+                        Text(Hub.diag[a.id] ?: "waiting for the page to load (open this account once)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                Text("If the usage bars stay empty, send this to the developer.", style = MaterialTheme.typography.bodySmall)
+            }
+        }
         Card(shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("ClaudeX ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -771,7 +785,13 @@ private fun ExternalDialog(url: String) {
 
 @Composable
 private fun UsageBars(l: Live, now: Long) {
-    if (l.fivePct < 0f && l.weekPct < 0f) return
+    if (l.fivePct < 0f && l.weekPct < 0f) {
+        Text(
+            if (Hub.isOnline) "Usage: waiting for data (Settings, Diagnostics shows why)" else "Usage: offline, no saved numbers yet",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        return
+    }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(vertical = 2.dp)) {
         if (l.fivePct >= 0f) UsageRow("Session (5h)", l.fivePct, l.fiveAt, now)
         if (l.weekPct >= 0f) UsageRow("Weekly (7d)", l.weekPct, l.weekAt, now)
@@ -804,7 +824,7 @@ private fun UsageBar(pct: Float, modifier: Modifier) {
         },
         label = "usageColor"
     )
-    Box(modifier.clip(CircleShape).background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))) {
+    Box(modifier.clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f))) {
         Box(Modifier.fillMaxHeight().fillMaxWidth(p).clip(CircleShape).background(col))
     }
 }

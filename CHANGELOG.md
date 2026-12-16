@@ -91,3 +91,9 @@
 
 - The area behind the floating dock on the Claude tab now takes Claude's own page colour, so the page seems to continue under the dock instead of a flat dark strip.
 - Page styling injected into claude.ai: rounder, softer message box with an app-coloured focus border, app-coloured caret and selection, hidden scrollbars. New Settings switch "Match Claude to the app" turns it off.
+
+## Android 1.5.2
+
+- Fix: dashboard timers now show while offline. Saved limits are loaded onto the dashboard at start and kept up to date without internet; offline accounts show "Offline" instead of "Loading".
+- Usage: the usage request falls back to the organisation list when the cookie is missing, accepts nested replies, and retries every 45 s. Settings has a Diagnostics card per account (page state, org cookie, HTTP status, fields returned). The dashboard says what it is waiting for, and the empty bar track is visible.
+- Fix: the strip behind the dock no longer turns black on pages with a transparent background.

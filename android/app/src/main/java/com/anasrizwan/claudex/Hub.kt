@@ -150,6 +150,7 @@ object Hub {
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
         )
+        hydrateLive()
         handler.postDelayed(tick, 4000)
         handler.postDelayed(usageTick, 12_000)
     }
@@ -270,6 +271,10 @@ object Hub {
 
     /** Per-account page background colour (ARGB), so the area behind the dock matches Claude's page. */
     val pageBgMap = mutableStateMapOf<String, Int>()
+    /** What the app sees per account (page state, usage request result), shown in Settings > Diagnostics. */
+    val diag = mutableStateMapOf<String, String>()
+    var isOnline by mutableStateOf(true)
+        private set
     var styling by mutableStateOf(true)
         private set
     private var themeCss = ""
@@ -459,7 +464,8 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
 
     private val tick = object : Runnable {
         override fun run() {
-            runCatching { checkLimits(); runPending() }.onFailure { CrashLog.saveOnce(app, it) }
+            isOnline = online()
+            runCatching { checkLimits(); hydrateLive(); runPending() }.onFailure { CrashLog.saveOnce(app, it) }
             accounts.toList().forEach { a -> runCatching { poll(a.id) }.onFailure { CrashLog.saveOnce(app, it) } }
             ticks++
             // Every ~45 s wake the account checked longest ago, so sleeping accounts are still monitored.
@@ -503,6 +509,18 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
         val cm = app.getSystemService(ConnectivityManager::class.java) ?: return true
         val n = cm.activeNetwork ?: return false
         return cm.getNetworkCapabilities(n)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    }
+
+    /** Shows each account's saved limit (and its timer) on the dashboard even when the page cannot be read, e.g. offline. */
+    private fun hydrateLive() {
+        for (a in accounts.toList()) {
+            val l = lim(a.id) ?: continue
+            val c = live[a.id] ?: Live()
+            if (c.state == State.SIGN_IN) continue
+            if (c.state != State.LIMIT || c.resetAt != l.resetAt || c.limitSince != l.since) {
+                live[a.id] = c.copy(state = State.LIMIT, resetAt = l.resetAt, limitText = l.text, limitSince = l.since)
+            }
+        }
     }
 
     /** A limit with a known reset time ends exactly then, with or without internet. */
@@ -553,6 +571,12 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
             if (s.optBoolean("err") && now - (lastReload[id] ?: 0L) > 30_000) { lastReload[id] = now; w.reload() }
             // An error page, a blank page or a page still loading says nothing about limits: change nothing.
             val healthy = url.startsWith("https://claude.ai/") && !s.optBoolean("err") && (s.optBoolean("ok") || login)
+            val d = s.optJSONObject("diag")
+            diag[id] = (if (healthy) "page ok" else "page not ready") +
+                " · org cookie " + (if (d?.optBoolean("org") == true) "found" else "missing (using org list)") +
+                " · usage HTTP " + (d?.optInt("st") ?: 0) +
+                (d?.optString("keys")?.takeIf { it.isNotBlank() }?.let { " · fields: $it" } ?: "") +
+                (d?.optString("err")?.takeIf { it.isNotBlank() }?.let { " · error: $it" } ?: "")
             if (!healthy) return@evaluateJavascript
             healthyAt[id] = now
             parseBg(s.optString("bg"))?.let { pageBgMap[id] = it }
@@ -591,7 +615,8 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
             }
             // Usage numbers read from claude.ai's own usage endpoint by the page itself (approach of Claude Counter, MIT).
             var fivePct = prev.fivePct; var fiveAt = prev.fiveAt; var weekPct = prev.weekPct; var weekAt = prev.weekAt
-            s.optJSONObject("usage")?.let { u ->
+            s.optJSONObject("usage")?.let { u0 ->
+                val u = u0.optJSONObject("usage") ?: u0
                 u.optJSONObject("five_hour")?.let { w ->
                     val v = w.optDouble("utilization", Double.NaN)
                     if (!v.isNaN()) { fivePct = v.toFloat().coerceIn(0f, 100f); fiveAt = isoMs(w.optString("resets_at")) }
@@ -826,10 +851,12 @@ var cont=bs.some(function(b){return /^continue${'$'}/i.test((b.innerText||'').tr
 var m=t.match(/[^\n]*(usage limit|limit reached|hit your (usage )?limit|reached (your|the) [^\n]{0,20}limit|out of (free )?messages)[^\n]*(\n[^\n]*(reset|until|try again)[^\n]*)?/i);
 var ok=!!document.querySelector('[contenteditable="true"],textarea')||t.length>400;
 var err=t.length<1500&&/web page not available|this site can.t be reached|err_[a-z_]+|no internet|check your connection/i.test(t);
-var cxbg=(function(){var c=getComputedStyle(document.body).backgroundColor;if(!c||c==='transparent'||c.replace(/\\s/g,'').slice(-3)===',0)')c=getComputedStyle(document.documentElement).backgroundColor;return c;})();
+var cxbg=(function(){var el=document.elementFromPoint(Math.floor(window.innerWidth/2),Math.max(0,window.innerHeight-6));while(el){var c=getComputedStyle(el).backgroundColor;if(c&&c!=='transparent'&&!/,\s*0\)$/.test(c))return c;el=el.parentElement;}return '';})();
+function cxFetch(o){fetch('/api/organizations/'+o+'/usage',{credentials:'include'}).then(function(r){window.__cxS=r.status;return r.json();}).then(function(j){window.__cxU=j;window.__cxK=Object.keys(j||{}).join(',');}).catch(function(e){window.__cxE=String(e).slice(0,80);});}
 var org=((document.cookie.split('; ').filter(function(r){return r.indexOf('lastActiveOrg=')===0;})[0])||'').split('=')[1];
-if(org&&location.hostname==='claude.ai'&&(!window.__cxAt||Date.now()-window.__cxAt>60000)){window.__cxAt=Date.now();fetch('/api/organizations/'+org+'/usage',{credentials:'include'}).then(function(r){return r.json();}).then(function(j){window.__cxU=j;}).catch(function(){});}
-return JSON.stringify({bg:cxbg,usage:window.__cxU||null,url:location.href,title:document.title,working:working,cont:cont,ok:ok,err:err,limit:m?m[0].slice(0,300):'',login:/^\/(login|logout)/.test(location.pathname)});
+if(location.hostname==='claude.ai'&&(!window.__cxAt||Date.now()-window.__cxAt>45000)){window.__cxAt=Date.now();
+if(org){cxFetch(org);}else{fetch('/api/organizations',{credentials:'include'}).then(function(r){return r.json();}).then(function(l){var o=l&&l[0]&&l[0].uuid;if(o){cxFetch(o);}else{window.__cxE='no org';}}).catch(function(e){window.__cxE=String(e).slice(0,80);});}}
+return JSON.stringify({bg:cxbg,usage:window.__cxU||null,diag:{org:!!org,st:window.__cxS||0,keys:window.__cxK||'',err:window.__cxE||''},url:location.href,title:document.title,working:working,cont:cont,ok:ok,err:err,limit:m?m[0].slice(0,300):'',login:/^\/(login|logout)/.test(location.pathname)});
 })()"""
 
     private val USAGE_JS = """(function(){
