@@ -242,7 +242,7 @@ private fun Switcher(onPick: (String) -> Unit) {
                 Text(a.name, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
                 }
                 Spacer(Modifier.height(6.dp))
-                UsageBar(maxOf(pct, 0f), Modifier.fillMaxWidth().height(4.dp))
+                UsageBar(maxOf(pct, 0f), Modifier.fillMaxWidth().height(5.dp))
             }
         }
     }
@@ -428,7 +428,7 @@ private fun AccountCard(
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            UsageBars(l, now)
+            UsageBars(l, now, Hub.usageNote[a.id].orEmpty())
             if (l.state == State.LIMIT) {
                 if (l.resetAt > 0) ClockBlock(
                     "Resets in", clock(l.resetAt - now),
@@ -931,21 +931,27 @@ private fun ExternalDialog(url: String) {
 }
 
 @Composable
-private fun UsageBars(l: Live, now: Long) {
+private fun UsageBars(l: Live, now: Long, note: String = "") {
     if (l.fivePct < 0f && l.weekPct < 0f) {
         Text(
-            if (Hub.isOnline) "Usage: waiting for data (Settings, Diagnostics shows why)" else "Usage: offline, no saved numbers yet",
+            when {
+                !Hub.isOnline -> "Usage: offline, no saved numbers yet"
+                note.isNotBlank() -> note
+                else -> "Usage: waiting for data (Settings, Diagnostics shows why)"
+            },
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         return
     }
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(vertical = 2.dp)) {
-        if (l.fivePct >= 0f) UsageRow("Session (5h)", l.fivePct, l.fiveAt, now)
-        if (l.weekPct >= 0f) UsageRow("Weekly (7d)", l.weekPct, l.weekAt, now)
-        if (l.usageAt > 0) Text(
-            "Updated ${countdown(now - l.usageAt)} ago" + if (!Hub.isOnline) " · saved" else "",
-            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (l.fivePct >= 0f) UsageRow("Session (5h)", l.fivePct, l.fiveAt, now)
+            if (l.weekPct >= 0f) UsageRow("Weekly (7d)", l.weekPct, l.weekAt, now)
+            if (l.usageAt > 0) Text(
+                "Updated ${countdown(now - l.usageAt)} ago" + if (!Hub.isOnline) " · saved" else "",
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 
@@ -979,7 +985,7 @@ private fun UsageBar(pct: Float, modifier: Modifier) {
         },
         label = "usageColor"
     )
-    Box(modifier.clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f))) {
+    Box(modifier.clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f))) {
         Box(Modifier.fillMaxHeight().fillMaxWidth(p).clip(CircleShape).background(col))
     }
 }

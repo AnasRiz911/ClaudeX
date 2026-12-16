@@ -118,3 +118,9 @@
 - Auto checker: the app verifies each account's sign-in (session active or expired), usage and exact reset times about every 45 seconds, re-checks everything the moment the phone comes back online, and has a Check all now button on the dashboard.
 - Remembers across offline and restarts: last known status and chat, session check result and time, usage percentages with exact weekly and session reset times, and when each was last updated. Saved details are marked "saved" while offline.
 - Exact reset details: usage rows show time left plus the exact reset time (date and time for the weekly reset), and say when a window has passed and is refreshing.
+
+## Android 1.7.1
+
+- Usage: the session and weekly figures are now read from every place Claude's reply may keep them (five_hour / seven_day, message_limit windows, nested), with percent or fraction values and reset times as text or epoch seconds.
+- When no figure is found the account card says why, and Settings > Diagnostics shows the raw five_hour and message_limit values Claude returned.
+- Usage panel restyled to match the app: a tonal rounded panel with clearer bars; the thin bar on each account chip is easier to see.
