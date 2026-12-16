@@ -64,3 +64,7 @@
 - Run now starts the steps immediately, no reset needed; each next step is sent when Claude finishes the current one. Stop workflow cancels it.
 - New switch: continue after every finished task, so the next step is sent whenever Claude finishes.
 - Steps saved in 1.1.x with one file are migrated.
+
+## Android 1.3.1
+
+- Fix: crash (SecurityException) when a limit with a known reset time was detected. The exact-alarm permission is now declared, and the app falls back to a normal alarm instead of crashing if Android refuses it.

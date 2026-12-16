@@ -530,8 +530,13 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
             app, 0, Intent(app, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        app.getSystemService(AlarmManager::class.java)
-            .setAlarmClock(AlarmManager.AlarmClockInfo(at, open), alarmPi(id))
+        val am = app.getSystemService(AlarmManager::class.java)
+        try {
+            am.setAlarmClock(AlarmManager.AlarmClockInfo(at, open), alarmPi(id))
+        } catch (e: SecurityException) {
+            // Exact alarms not allowed on this device: fall back to a normal alarm instead of crashing.
+            runCatching { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, alarmPi(id)) }
+        }
         scheduled[id] = at
     }
 
