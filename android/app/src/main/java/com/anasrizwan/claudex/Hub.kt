@@ -876,6 +876,7 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
             val sess = if (fiveAt > now) fiveAt else prev.sessionResetAt
             live[id] = Live(state, s.optString("title"), ra, cur?.text ?: "", sess,
                 if (fivePct >= 0f) fivePct.toInt() else prev.usedPct, cur?.since ?: 0L, fivePct, fiveAt, weekPct, weekAt, usageAt)
+            if (state == State.READY) { if (prev.state != State.READY || readySince[id] == null) readySince[id] = now } else readySince.remove(id)
 
             if (state != prev.state || s.optString("title") != prev.title || now - (lastSave[id] ?: 0L) > 60_000) {
                 lastSave[id] = now
@@ -974,14 +975,40 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
         runCatching { app.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(app.packageName) }.getOrDefault(true)
 
     /** Continues a running workflow when Claude is idle, even if the "finished" moment was missed (offline, killed, asleep). */
+    private val readySince = HashMap<String, Long>()
+
+    /**
+     * Sends queued steps when the session is ready. Covers a workflow that is already running (even if the "finished"
+     * moment was missed) and accounts with "Send steps whenever the session is ready" switched on, which now start by
+     * themselves when Claude is idle instead of waiting for a task to finish.
+     */
     private fun chainResume() {
-        if (chain.isEmpty() || !online()) return
+        if (!online()) return
         val now = System.currentTimeMillis()
-        for (id in chain.toList()) {
+        val ids = (chain.toList() + accounts.filter { it.chainAlways && it.prompts.isNotEmpty() }.map { it.id }).distinct()
+        for (id in ids) {
+            val a = accounts.firstOrNull { it.id == id } ?: continue
+            if (a.prompts.isEmpty()) continue
             if (live[id]?.state != State.READY) continue
             if (now < (busyUntil[id] ?: 0L) || now < (suppressFinish[id] ?: 0L)) continue
             if ((healthyAt[id] ?: 0L) < now - 15_000) continue  // the page must have been read very recently
-            sendNext(id, 1000)
+            val explicit = chain.contains(id)
+            val since = readySince[id] ?: continue
+            if (now - since < (if (explicit) 8_000L else 20_000L)) {
+                if (!explicit) autoLog(id, "session ready, starting in a few seconds")
+                continue
+            }
+            if (explicit) { sendNext(id, 1000); continue }
+            // Started on its own because the session is ready: never write over something being typed.
+            val w = views[id] ?: continue
+            busyUntil[id] = now + 8_000  // one check at a time
+            w.evaluateJavascript(DRAFT_JS) { r ->
+                when (r?.trim('"')) {
+                    "0" -> { busyUntil[id] = 0L; autoLog(id, "session ready, sending queued steps"); sendNext(id, 1000) }
+                    "-1" -> autoLog(id, "waiting: message box not found on the page")
+                    else -> autoLog(id, "waiting: there is text in the message box")
+                }
+            }
         }
     }
 
@@ -1238,6 +1265,8 @@ return JSON.stringify({s:sec(/current session|^session/i),w:sec(/weekly|all mode
     private val CLICK_CONTINUE_JS = """(function(){
 var b=[].slice.call(document.querySelectorAll('button')).filter(function(x){return /^continue${'$'}/i.test((x.innerText||'').trim());})[0];
 if(b)b.click();})()"""
+
+    private val DRAFT_JS = """(function(){var e=document.querySelector('div[contenteditable="true"],textarea');if(!e)return '-1';var t=(e.innerText||e.value||'').trim();return String(t.length>0?1:0);})()"""
 
     private val SEND_JS = """(function(){
 var b=[].slice.call(document.querySelectorAll('button')).filter(function(x){return /send/i.test(x.getAttribute('aria-label')||'')&&!x.disabled;})[0];

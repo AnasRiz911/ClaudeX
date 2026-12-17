@@ -454,7 +454,7 @@ private fun AccountCard(
             val pills = buildList {
                 if (a.prompts.isNotEmpty()) add("${a.prompts.size} step${if (a.prompts.size == 1) "" else "s"} queued")
                 if (Hub.isRunning(a.id)) add("Workflow running")
-                if (a.chainAlways) add("Chain on")
+                if (a.chainAlways) add("Auto-send when ready")
                 when (a.alarm) { AlarmMode.ONCE -> add("Alarm once"); AlarmMode.EVERY -> add("Alarm every reset"); else -> {} }
             }
             if (pills.isNotEmpty()) {
@@ -691,8 +691,8 @@ private fun ConfigDialog(id: String, onDismiss: () -> Unit) {
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Continue after every finished task", fontWeight = FontWeight.SemiBold)
-                        Text("Sends the next step whenever Claude finishes, no reset needed.", style = MaterialTheme.typography.bodySmall, color = sub)
+                        Text("Send steps whenever the session is ready", fontWeight = FontWeight.SemiBold)
+                        Text("Starts on its own when Claude is idle (and nothing is being typed), then continues after each finished task. No reset needed.", style = MaterialTheme.typography.bodySmall, color = sub)
                     }
                     Spacer(Modifier.width(12.dp))
                     Switch(a.chainAlways, { Hub.edit(id) { a2 -> a2.copy(chainAlways = it) } })

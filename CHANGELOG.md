@@ -142,3 +142,8 @@
 - Saved progress: running workflows continue after a restart; a step that was already sent is never sent twice; duplicate sends are blocked; a workflow resumes when Claude is idle even if the "finished" moment was missed while offline.
 - A connection only counts as online when it really reaches the internet (validated).
 - Settings: Background safety card (battery, notifications, exact alarms, monitor heartbeat, waiting actions) with fix buttons, and an Automation log with Copy.
+
+## Android 1.8.1
+
+- Fix: queued steps did not send when the session was simply ready. "Continue after every finished task" only reacted to a task finishing and never started on its own. It is now "Send steps whenever the session is ready": when the account has been ready for about 20 seconds with nothing typed in the message box, the next step is sent, and it keeps going after each finished task.
+- The account card and Diagnostics show why it is waiting ("session ready, starting in a few seconds", "there is text in the message box", "Claude is still working", "message box not found").
