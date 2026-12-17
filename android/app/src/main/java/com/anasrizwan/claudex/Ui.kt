@@ -291,7 +291,7 @@ private fun Dashboard(onOpen: (String) -> Unit) {
                 Modifier.animateItem(placementSpec = spring<IntOffset>(0.6f, Spring.StiffnessMediumLow))
                     .animateContentSize(spring<IntSize>(0.6f, Spring.StiffnessMediumLow)),
                 onOpen = { onOpen(a.id) }, onAutomation = { config = a },
-                onRename = { rename = a }, onReload = { Hub.reload(a.id) }, onDelete = { delete = a }
+                onRename = { rename = a }, onReload = { Hub.reload(a.id) }, onDelete = { delete = a }, onClearLimit = { Hub.clearLimit(a.id) }
             )
         }
     }
@@ -381,7 +381,7 @@ private fun Pill(text: String) {
 @Composable
 private fun AccountCard(
     a: Account, l: Live, now: Long, modifier: Modifier,
-    onOpen: () -> Unit, onAutomation: () -> Unit, onRename: () -> Unit, onReload: () -> Unit, onDelete: () -> Unit
+    onOpen: () -> Unit, onAutomation: () -> Unit, onRename: () -> Unit, onReload: () -> Unit, onDelete: () -> Unit, onClearLimit: () -> Unit
 ) {
     var menu by remember { mutableStateOf(false) }
     val sc = stateColor(l.state)
@@ -411,6 +411,7 @@ private fun AccountCard(
                     DropdownMenu(menu, { menu = false }) {
                         DropdownMenuItem({ Text("Rename") }, { menu = false; onRename() })
                         DropdownMenuItem({ Text("Reload page") }, { menu = false; onReload() })
+                        if (l.state == State.LIMIT) DropdownMenuItem({ Text("Clear limit (mark ready)") }, { menu = false; onClearLimit() })
                         DropdownMenuItem({ Text("Automation") }, { menu = false; onAutomation() })
                         DropdownMenuItem({ Text("Remove account", color = MaterialTheme.colorScheme.error) }, { menu = false; onDelete() })
                     }

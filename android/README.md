@@ -54,3 +54,7 @@ android/app/src/main/java/com/anasrizwan/claudex/
   MonitorService.kt  foreground service
   MainActivity.kt, ClaudexApp.kt, Model.kt
 ```
+
+## Tests
+
+`android/tests/page-scripts.test.js` runs the scripts that read Claude's page (status, limit banner, draft check, send, usage screen) against mock pages in jsdom. It runs in CI before every build: `cd android/tests && npm install && node page-scripts.test.js`. It cannot replace testing against a real signed-in Claude page, whose markup can change.

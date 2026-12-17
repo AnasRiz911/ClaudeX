@@ -147,3 +147,10 @@
 
 - Fix: queued steps did not send when the session was simply ready. "Continue after every finished task" only reacted to a task finishing and never started on its own. It is now "Send steps whenever the session is ready": when the account has been ready for about 20 seconds with nothing typed in the message box, the next step is sent, and it keeps going after each finished task.
 - The account card and Diagnostics show why it is waiting ("session ready, starting in a few seconds", "there is text in the message box", "Claude is still working", "message box not found").
+
+## Android 1.8.2
+
+- Fix: a normal chat reply (or your own message) that mentioned "usage limit" or "limit reached" was treated as a real limit, causing false limit timers, alarms and blocked automation. Limit banners are now read only from outside the chat messages (not messages, code or the message box), and a new limit must be seen on two checks in a row.
+- New: "Clear limit (mark ready)" in an account's menu for a false or stuck limit; the same banner is then ignored for 15 minutes.
+- Fix: "online" no longer requires Android's connection validation, which could stay false on some networks and stall every check. Validation is only used to trigger the catch-up when a connection returns.
+- Page scripts are now tested in the build against mock Claude pages (idle, working, limit banner, replies mentioning limits, login, error page, send, continue, draft check, usage screen); a failing test stops the release.

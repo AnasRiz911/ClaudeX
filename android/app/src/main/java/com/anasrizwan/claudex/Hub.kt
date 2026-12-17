@@ -559,6 +559,7 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
     private class Lim(val since: Long, val resetAt: Long, val text: String)
 
     private val absent = HashMap<String, Int>()
+    private val limitHits = HashMap<String, Int>()
     private val lastSave = HashMap<String, Long>()
     private val idle = HashMap<String, Int>()
     private val suppressFinish = HashMap<String, Long>()
@@ -624,8 +625,7 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
         val cm = app.getSystemService(ConnectivityManager::class.java) ?: return true
         val n = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(n) ?: return false
-        // "Validated" means the connection really reaches the internet (not just joined to Wi-Fi).
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
     /** Shows each account's saved limit (and its timer) on the dashboard even when the page cannot be read, e.g. offline. */
@@ -819,9 +819,13 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
             var cur = lim(id)
             val e = ended[id]
             val stale = e != null && (now - e.second < 120_000 || (e.first == limit && now - e.second < 15 * 60_000))
+            if (limit.isBlank()) limitHits.remove(id)
             if (limit.isNotBlank() && !login && !stale) {
                 absent[id] = 0
-                if (cur == null || cur.text != limit) {
+                val hits = (limitHits[id] ?: 0) + 1
+                limitHits[id] = hits
+                // A new limit must be seen on two checks in a row; a one-off flash of text is ignored.
+                if ((cur == null && hits >= 2) || (cur != null && cur.text != limit)) {
                     var at = parseReset(limit, now)
                     if (at == 0L && cur != null) at = cur.resetAt
                     if (at == 0L && prev.sessionResetAt > now) at = prev.sessionResetAt
@@ -1091,6 +1095,16 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
 
     fun stopWorkflow(id: String) = chainDel(id)
 
+    /** For a false or stuck limit: mark the account ready and ignore the same banner for 15 minutes. */
+    fun clearLimit(id: String) {
+        val l = lim(id) ?: return
+        setLim(id, null)
+        absent.remove(id); limitHits.remove(id)
+        ended[id] = l.text to System.currentTimeMillis()
+        live[id]?.let { live[id] = it.copy(state = State.READY, resetAt = 0L, limitText = "", limitSince = 0L) }
+        autoLog(id, "limit cleared manually")
+    }
+
     private fun runResetActions(id: String) {
         val a = accounts.firstOrNull { it.id == id } ?: return
         if (a.prompts.isEmpty()) return
@@ -1244,7 +1258,15 @@ var bs=[].slice.call(document.querySelectorAll('button'));
 function lab(b){return ((b.getAttribute('aria-label')||'')+' '+(b.innerText||'')).trim();}
 var working=bs.some(function(b){return /^stop( response| generating)?/i.test(lab(b))||/\bstop\b/i.test(b.getAttribute('aria-label')||'');})||!!document.querySelector('[data-is-streaming="true"]');
 var cont=bs.some(function(b){return /^continue${'$'}/i.test((b.innerText||'').trim());});
-var m=t.match(/[^\n]*(usage limit|limit reached|hit your (usage )?limit|reached (your|the) [^\n]{0,20}limit|out of (free )?messages)[^\n]*(\n[^\n]*(reset|until|try again)[^\n]*)?/i);
+var lim=(function(){
+var re=/usage limit|limit reached|hit your (usage )?limit|reached (your|the) [^\n]{0,20}limit|out of (free )?messages/i;
+var skip='[data-testid="user-message"],[class*="font-claude"],[class*="font-user"],[class*="markdown"],[class*="prose"],[data-is-streaming],pre,code,textarea,[contenteditable="true"],[role="textbox"]';
+var w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,null),n,best='';
+while((n=w.nextNode())){var tx=n.nodeValue||'';if(tx.length>300||!re.test(tx))continue;var p=n.parentElement;if(!p||p.closest(skip))continue;
+var txt=(p.innerText||tx).trim();
+if(!/reset|until|try again/i.test(txt)){var a=p.parentElement,k=0;while(a&&k<3){var at=(a.innerText||'').trim();if(at.length<400&&/reset|until|try again/i.test(at)){txt=at;break;}a=a.parentElement;k++;}}
+best=txt.slice(0,300);}
+return best;})();
 var ok=!!document.querySelector('[contenteditable="true"],textarea')||t.length>400;
 var err=t.length<1500&&/web page not available|this site can.t be reached|err_[a-z_]+|no internet|check your connection/i.test(t);
 var cxbg=(function(){var el=document.elementFromPoint(Math.floor(window.innerWidth/2),Math.max(0,window.innerHeight-6));while(el){var c=getComputedStyle(el).backgroundColor;if(c&&c!=='transparent'&&!/,\s*0\)$/.test(c))return c;el=el.parentElement;}return '';})();
@@ -1252,7 +1274,7 @@ function cxFetch(o){fetch('/api/organizations/'+o+'/usage',{credentials:'include
 var org=((document.cookie.split('; ').filter(function(r){return r.indexOf('lastActiveOrg=')===0;})[0])||'').split('=')[1];
 if(location.hostname==='claude.ai'&&(!window.__cxAt||Date.now()-window.__cxAt>45000)){window.__cxAt=Date.now();
 if(org){cxFetch(org);}else{fetch('/api/organizations',{credentials:'include'}).then(function(r){return r.json();}).then(function(l){var o=l&&l[0]&&l[0].uuid;if(o){cxFetch(o);}else{window.__cxE='no org';}}).catch(function(e){window.__cxE=String(e).slice(0,80);});}}
-return JSON.stringify({bg:cxbg,usage:window.__cxU||null,diag:{org:!!org,st:window.__cxS||0,t:window.__cxT||0,f:window.__cxF||'',m:window.__cxM||'',keys:window.__cxK||'',err:window.__cxE||''},url:location.href,title:document.title,working:working,cont:cont,ok:ok,err:err,limit:m?m[0].slice(0,300):'',login:/^\/(login|logout)/.test(location.pathname)});
+return JSON.stringify({bg:cxbg,usage:window.__cxU||null,diag:{org:!!org,st:window.__cxS||0,t:window.__cxT||0,f:window.__cxF||'',m:window.__cxM||'',keys:window.__cxK||'',err:window.__cxE||''},url:location.href,title:document.title,working:working,cont:cont,ok:ok,err:err,limit:lim,login:/^\/(login|logout)/.test(location.pathname)});
 })()"""
 
     private val USAGE_JS = """(function(){
