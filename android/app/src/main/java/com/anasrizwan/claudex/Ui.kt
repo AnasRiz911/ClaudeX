@@ -273,6 +273,7 @@ private fun Dashboard(onOpen: (String) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item { Text("Dashboard", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.ExtraBold) }
+        item { BatteryBanner(now) }
         item { Overview(now) }
         item {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -449,6 +450,7 @@ private fun AccountCard(
                     ((l.sessionResetAt - now) / 18_000_000f).coerceIn(0f, 1f), l.sessionResetAt
                 )
             }
+            Hub.autoNote[a.id]?.let { Text("Automation: $it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             val pills = buildList {
                 if (a.prompts.isNotEmpty()) add("${a.prompts.size} step${if (a.prompts.size == 1) "" else "s"} queued")
                 if (Hub.isRunning(a.id)) add("Workflow running")
@@ -521,11 +523,18 @@ private fun SettingsScreen() {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Diagnostics", fontWeight = FontWeight.Bold)
                 Text(if (Hub.isOnline) "Phone is online." else "Phone is offline: timers keep running from saved limits.", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    if (Hub.batteryOk()) "Battery: unrestricted (automation can run with the screen off)."
+                    else "Battery: RESTRICTED. Automation may not run with the screen off. Use Allow on the dashboard banner.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (Hub.batteryOk()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error
+                )
                 if (Hub.accounts.isEmpty()) Text("No accounts yet.", style = MaterialTheme.typography.bodySmall)
                 Hub.accounts.forEach { a ->
                     Column {
                         Text(a.name, fontWeight = FontWeight.SemiBold)
                         Text(Hub.diag[a.id] ?: "waiting for the page to load (open this account once)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Hub.autoNote[a.id]?.let { Text("automation: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         Hub.probeNote[a.id]?.let { Text("usage page: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     }
                 }
@@ -1012,4 +1021,28 @@ private fun resetStamp(t: Long, now: Long): String {
     val day = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US)
     return if (day.format(Date(t)) == day.format(Date(now))) DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(t))
     else DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(t))
+}
+
+@Composable
+private fun BatteryBanner(now: Long) {
+    val ctx = LocalContext.current
+    val ok = remember(now / 2000) { Hub.batteryOk() }
+    if (ok) return
+    Card(shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Allow background running", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onErrorContainer)
+            Text(
+                "Android is limiting ClaudeX while the screen is off, so reset alarms and automation can be late or never run. Tap Allow and choose Unrestricted / Don't optimise.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer
+            )
+            Button({
+                runCatching {
+                    ctx.startActivity(
+                        android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:" + ctx.packageName))
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
+            }) { Text("Allow") }
+        }
+    }
 }

@@ -14,6 +14,8 @@ import android.content.MutableContextWrapper
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
+import android.net.Network
+import android.os.PowerManager
 import android.net.NetworkCapabilities
 import android.media.AudioAttributes
 import android.media.RingtoneManager
@@ -167,6 +169,24 @@ object Hub {
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
         )
+        // Reset actions that were waiting when the app last stopped.
+        accounts.forEach { ac ->
+            val t = prefs.getLong("pend_${ac.id}", 0L)
+            if (t > 0L) pendingFire[ac.id] = t
+        }
+        // The moment a connection comes back, re-check everything and run what was waiting.
+        runCatching {
+            app.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    wakeFor(3 * 60_000)
+                    handler.post {
+                        isOnline = online()
+                        runCatching { checkLimits(); runPending() }
+                        handler.postDelayed({ checkNow() }, 3000)
+                    }
+                }
+            })
+        }
         hydrateLive()
         handler.postDelayed(tick, 4000)
         handler.postDelayed(usageTick, 12_000)
@@ -259,7 +279,7 @@ object Hub {
 
     fun remove(id: String) {
         lastUsed.remove(id); deaths.remove(id); setLim(id, null); pendingFire.remove(id)
-        prefs.edit().remove("st_$id").remove("sess_$id").remove("usg_$id").apply(); sessionInfo.remove(id)
+        prefs.edit().remove("st_$id").remove("sess_$id").remove("usg_$id").remove("pend_$id").apply(); sessionInfo.remove(id)
         cancelAlarm(id)
         app.filesDir.listFiles()?.filter { it.name.startsWith("auto_$id") }?.forEach { it.delete() }
         prefs.edit().remove("url_$id").apply()
@@ -502,7 +522,7 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
             val wasOnline = isOnline
             isOnline = online()
             if (!wasOnline && isOnline) handler.postDelayed({ checkNow() }, 2500)  // back online: re-check everything
-            runCatching { checkLimits(); hydrateLive(); runPending() }.onFailure { CrashLog.saveOnce(app, it) }
+            runCatching { checkLimits(); hydrateLive(); runPending(); updateWake() }.onFailure { CrashLog.saveOnce(app, it) }
             accounts.toList().forEach { a -> runCatching { poll(a.id) }.onFailure { CrashLog.saveOnce(app, it) } }
             ticks++
             // Every ~45 s wake the account checked longest ago, so sleeping accounts are still monitored.
@@ -538,6 +558,14 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
     }
     private val healthyAt = HashMap<String, Long>()
     private val pendingFire = HashMap<String, Long>()
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wakeUntil = 0L
+    /** Last thing automation did or is waiting for, per account (shown on the card and in Diagnostics). */
+    val autoNote = mutableStateMapOf<String, String>()
+
+    private fun autoLog(id: String, msg: String) {
+        autoNote[id] = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(java.util.Date()) + " " + msg
+    }
     private val ended = HashMap<String, Pair<String, Long>>()
 
     private fun lim(id: String): Lim? {
@@ -595,9 +623,10 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
         if (pendingFire.isEmpty() || !online()) return
         val now = System.currentTimeMillis()
         for ((id, since) in pendingFire.toMap()) {
-            if (now - since > 30 * 60_000) { pendingFire.remove(id); continue }
+            if (now - since > 12 * 3600_000L) { clearPending(id); autoLog(id, "gave up after 12 hours"); continue }
             if (views[id] == null) { accounts.firstOrNull { it.id == id }?.let { view(it) }; continue }
-            if ((healthyAt[id] ?: 0L) > since + 4000) { pendingFire.remove(id); runResetActions(id) }
+            if ((healthyAt[id] ?: 0L) > since + 4000) { clearPending(id); runResetActions(id) }
+            else autoLog(id, "waiting for the Claude page to load")
         }
     }
 
@@ -814,7 +843,7 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
                 notify(a, "${a.name}: task finished", s.optString("title").ifBlank { "Claude stopped working." })
                 if (chain.contains(id) || (a.chainAlways && a.prompts.isNotEmpty())) handler.postDelayed({ sendNext(id, 1000) }, 3000)
             }
-            if (state == State.LIMIT && ra > now && a.alarm != AlarmMode.OFF && scheduled[id] != ra) scheduleAlarm(id, ra)
+            if (state == State.LIMIT && ra > now && (a.alarm != AlarmMode.OFF || a.prompts.isNotEmpty() || a.chainAlways) && scheduled[id] != ra) scheduleAlarm(id, ra, a.alarm != AlarmMode.OFF)
             if (a.autoContinue && s.optBoolean("cont") && now - (lastClick[id] ?: 0L) > 15_000) {
                 lastClick[id] = now
                 w.evaluateJavascript(CLICK_CONTINUE_JS, null)
@@ -879,11 +908,52 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
 
     // ---------- reset handling ----------
 
+    /** Keeps the CPU awake while something time-critical waits: an active limit with automation, a queued reset action, a running workflow. */
+    private fun updateWake() {
+        val now = System.currentTimeMillis()
+        val need = pendingFire.isNotEmpty() || chain.isNotEmpty() || now < wakeUntil ||
+            accounts.any { lim(it.id) != null && (it.prompts.isNotEmpty() || it.alarm != AlarmMode.OFF || it.chainAlways) }
+        val wl = wakeLock ?: app.getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "claudex:monitor").also { it.setReferenceCounted(false); wakeLock = it }
+        if (need) wl.acquire(10 * 60_000L) else if (wl.isHeld) wl.release()
+    }
+
+    private fun wakeFor(ms: Long) {
+        wakeUntil = maxOf(wakeUntil, System.currentTimeMillis() + ms)
+        handler.post { runCatching { updateWake() } }
+    }
+
+    /** True when Android lets ClaudeX run freely in the background (needed for automation with the screen off). */
+    fun batteryOk(): Boolean =
+        runCatching { app.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(app.packageName) }.getOrDefault(true)
+
+    /** Called by the exact-time alarm: wakes the app and ends the limit right on time. */
+    fun onAlarm(id: String) {
+        wakeFor(5 * 60_000)
+        runCatching { ContextCompat.startForegroundService(app, Intent(app, MonitorService::class.java)) }
+        handler.post {
+            val l = lim(id)
+            if (l != null && l.resetAt in 1..(System.currentTimeMillis() + 3000)) endLimit(id, l)
+            fireAlarm(id)
+        }
+    }
+
+    private fun clearPending(id: String) {
+        pendingFire.remove(id)
+        prefs.edit().remove("pend_$id").apply()
+    }
+
     private fun onReset(id: String) {
         val a = accounts.firstOrNull { it.id == id } ?: return
         notify(a, "${a.name}: limit reset", "This account can be used again.")
         fireAlarm(id)
-        if (a.prompts.isNotEmpty()) pendingFire[id] = System.currentTimeMillis()
+        if (a.prompts.isNotEmpty()) {
+            val now = System.currentTimeMillis()
+            pendingFire[id] = now
+            prefs.edit().putLong("pend_$id", now).apply()  // survives restarts
+            autoLog(id, "limit ended, waiting for phone online and page loaded to send step 1")
+            wakeFor(3 * 60_000)
+        }
     }
 
     private val chain = HashSet<String>()
@@ -917,14 +987,17 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
         val a = accounts.firstOrNull { it.id == id } ?: return
         val p = a.prompts.firstOrNull()
         if (p == null) { chainDel(id); return }
-        if (live[id]?.state == State.LIMIT) return
+        wakeFor(90_000 + lead + p.files.size * 3000L)
+        if (live[id]?.state == State.LIMIT) { autoLog(id, "waiting: account still shows a limit"); return }
         if (live[id]?.state == State.WORKING) {
             val n = (waitTries[id] ?: 0) + 1
             waitTries[id] = n
+            autoLog(id, "waiting: Claude is still working")
             if (n < 240) handler.postDelayed({ sendNext(id, lead) }, 5000)  // wait for Claude to finish (up to ~20 min)
             return
         }
         waitTries.remove(id)
+        autoLog(id, "sending step: " + p.text.take(30).ifBlank { "files" } + if (a.resetSend || chain.contains(id) || a.chainAlways) "" else " (typed only, press Send)")
         val send = a.resetSend || chain.contains(id) || a.chainAlways
         if (!send) chainDel(id)
         p.files.forEachIndexed { i, f -> handler.postDelayed({ attachFile(id, f) }, lead + i * 3000L) }
@@ -939,14 +1012,15 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     )
 
-    private fun scheduleAlarm(id: String, at: Long) {
+    private fun scheduleAlarm(id: String, at: Long, ring: Boolean = true) {
         val open = PendingIntent.getActivity(
             app, 0, Intent(app, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val am = app.getSystemService(AlarmManager::class.java)
         try {
-            am.setAlarmClock(AlarmManager.AlarmClockInfo(at, open), alarmPi(id))
+            if (ring) am.setAlarmClock(AlarmManager.AlarmClockInfo(at, open), alarmPi(id))
+            else am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, alarmPi(id))
         } catch (e: SecurityException) {
             // Exact alarms not allowed on this device: fall back to a normal alarm instead of crashing.
             runCatching { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, alarmPi(id)) }

@@ -130,3 +130,7 @@
 - Usage: Claude now returns `five_hour = null`, so the app scans the whole usage reply (objects and lists, including the newer limits and meter fields) for session and weekly windows, in any of the naming styles seen so far.
 - Backup: when the reply has no figures, the app reads the numbers from Claude's own usage screen text ("Current session", weekly), one account at a time. The reader browser is destroyed right after use, so memory stays low.
 - Diagnostics now lists every non-null field Claude returned and what the usage screen text showed, so a missing figure can be traced exactly.
+- Fix: automation never ran in the background. The CPU is now kept awake while a limit with automation is active or a reset action is waiting; an exact-time alarm starts the reset handling even when the phone sleeps; and a network callback runs waiting actions the moment a connection returns.
+- Fix: a reset noticed while offline was dropped after 30 minutes. Waiting reset actions now last 12 hours and survive app restarts.
+- A banner and Diagnostics line warn when Android battery optimisation is limiting the app, with an Allow button.
+- Each account card and Diagnostics show what automation is doing ("limit ended, waiting for page", "sending step ...", "waiting: Claude is still working").
