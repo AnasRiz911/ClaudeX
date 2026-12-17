@@ -30,6 +30,7 @@ class MonitorService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        Hub.catchUp()
         return START_STICKY
     }
 }

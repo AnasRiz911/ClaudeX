@@ -519,6 +519,7 @@ private fun SettingsScreen() {
     var msg by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Settings", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.ExtraBold)
+        BackgroundSafetyCard()
         Card(shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Diagnostics", fontWeight = FontWeight.Bold)
@@ -1043,6 +1044,59 @@ private fun BatteryBanner(now: Long) {
                     )
                 }
             }) { Text("Allow") }
+        }
+    }
+}
+
+@Composable
+private fun CheckRow(label: String, ok: Boolean, fix: String?, onFix: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(if (ok) "OK" else "FIX", fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.labelMedium,
+            color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error, modifier = Modifier.width(30.dp))
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        if (!ok && fix != null) TextButton(onFix) { Text(fix) }
+    }
+}
+
+@Composable
+private fun BackgroundSafetyCard() {
+    val ctx = LocalContext.current
+    val clip = androidx.compose.ui.platform.LocalClipboardManager.current
+    val now by produceState(System.currentTimeMillis()) { while (true) { value = System.currentTimeMillis(); delay(2000) } }
+    val battery = remember(now) { Hub.batteryOk() }
+    val notif = remember(now) { androidx.core.app.NotificationManagerCompat.from(ctx).areNotificationsEnabled() }
+    val exact = remember(now) { Build.VERSION.SDK_INT < 31 || ctx.getSystemService(android.app.AlarmManager::class.java).canScheduleExactAlarms() }
+    val hbAge = now - Hub.heartbeat
+    fun open(i: android.content.Intent) { runCatching { ctx.startActivity(i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } }
+    Card(shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Background safety", fontWeight = FontWeight.Bold)
+            Text("What automation needs to keep working with the screen off, offline or after a restart.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            CheckRow("Runs without battery limits", battery, "Allow") {
+                open(android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:" + ctx.packageName)))
+            }
+            CheckRow("Notifications allowed", notif, "Open") {
+                open(android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, ctx.packageName))
+            }
+            CheckRow("Exact alarms allowed", exact, "Allow") {
+                open(android.content.Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, android.net.Uri.parse("package:" + ctx.packageName)))
+            }
+            CheckRow("Background monitor on", Hub.monitor, null) {}
+            CheckRow(
+                "Monitor alive (last beat " + (if (Hub.heartbeat == 0L) "none yet" else countdown(hbAge) + " ago") + ")",
+                Hub.heartbeat != 0L && hbAge < 30_000, null
+            ) {}
+            Text(Hub.pendingSummary(), style = MaterialTheme.typography.bodySmall)
+            Text(
+                "Safety net: a keep-alive job runs every 15 minutes, the app restarts itself after a reboot or update, steps wait up to 12 hours for the network, and nothing is sent twice.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            HorizontalDivider()
+            Text("Automation log", fontWeight = FontWeight.SemiBold)
+            val tail = Hub.logLines.takeLast(12)
+            if (tail.isEmpty()) Text("Nothing yet.", style = MaterialTheme.typography.bodySmall)
+            tail.forEach { Text(it, style = MaterialTheme.typography.labelSmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace) }
+            if (tail.isNotEmpty()) TextButton({ clip.setText(androidx.compose.ui.text.AnnotatedString(Hub.logLines.joinToString("\n"))) }) { Text("Copy log") }
         }
     }
 }

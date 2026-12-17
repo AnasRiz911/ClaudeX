@@ -34,6 +34,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -174,19 +175,30 @@ object Hub {
             val t = prefs.getLong("pend_${ac.id}", 0L)
             if (t > 0L) pendingFire[ac.id] = t
         }
-        // The moment a connection comes back, re-check everything and run what was waiting.
+        logLines = runCatching { File(a.filesDir, "automation.log").readLines().takeLast(40) }.getOrDefault(emptyList())
+        accounts.forEach { ac -> if (prefs.getBoolean("chain_${ac.id}", false)) chain.add(ac.id) }  // running workflows continue after a restart
+        // As soon as a working (validated) connection appears, catch up on everything that was waiting.
         runCatching {
             app.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) {
-                    wakeFor(3 * 60_000)
-                    handler.post {
-                        isOnline = online()
-                        runCatching { checkLimits(); runPending() }
-                        handler.postDelayed({ checkNow() }, 3000)
+                private var ok = false
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    val good = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    if (good && !ok) {
+                        wakeFor(3 * 60_000)
+                        handler.post {
+                            isOnline = true
+                            logLine("connection is back, catching up")
+                            catchUp()
+                            handler.postDelayed({ checkNow() }, 3000)
+                        }
                     }
+                    ok = good
                 }
+                override fun onLost(network: Network) { ok = false; handler.post { isOnline = online() } }
             })
         }
+        Scheduler.ensure(app)
+        handler.postDelayed({ catchUp() }, 2500)
         hydrateLive()
         handler.postDelayed(tick, 4000)
         handler.postDelayed(usageTick, 12_000)
@@ -264,6 +276,7 @@ object Hub {
     }
 
     fun removePrompt(id: String, pid: String) {
+        prefs.edit().remove("sent_$pid").apply()
         accounts.firstOrNull { it.id == id }?.prompts?.firstOrNull { it.id == pid }?.files?.forEach {
             File(app.filesDir, "auto_${id}_${it.id}").delete()
         }
@@ -522,7 +535,7 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
             val wasOnline = isOnline
             isOnline = online()
             if (!wasOnline && isOnline) handler.postDelayed({ checkNow() }, 2500)  // back online: re-check everything
-            runCatching { checkLimits(); hydrateLive(); runPending(); updateWake() }.onFailure { CrashLog.saveOnce(app, it) }
+            runCatching { checkLimits(); hydrateLive(); runPending(); chainResume(); updateWake(); heartbeat = System.currentTimeMillis() }.onFailure { CrashLog.saveOnce(app, it) }
             accounts.toList().forEach { a -> runCatching { poll(a.id) }.onFailure { CrashLog.saveOnce(app, it) } }
             ticks++
             // Every ~45 s wake the account checked longest ago, so sleeping accounts are still monitored.
@@ -563,9 +576,36 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
     /** Last thing automation did or is waiting for, per account (shown on the card and in Diagnostics). */
     val autoNote = mutableStateMapOf<String, String>()
 
-    private fun autoLog(id: String, msg: String) {
-        autoNote[id] = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(java.util.Date()) + " " + msg
+    private val lastAutoMsg = HashMap<String, String>()
+    private val busyUntil = HashMap<String, Long>()
+    private var lastWorkReq = 0L
+
+    /** Seconds-resolution time of the last background tick, shown in Settings so you can see the monitor is alive. */
+    var heartbeat by mutableLongStateOf(0L)
+        private set
+
+    /** The last lines of the automation log (also kept in a file on the phone). */
+    var logLines by mutableStateOf<List<String>>(emptyList())
+        private set
+
+    fun logLine(msg: String) {
+        val line = java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date()) + " " + msg
+        logLines = (logLines + line).takeLast(40)
+        runCatching {
+            val f = File(app.filesDir, "automation.log")
+            f.appendText(line + "\n")
+            if (f.length() > 60_000) f.writeText(f.readLines().takeLast(200).joinToString("\n") + "\n")
+        }
     }
+
+    private fun autoLog(id: String, msg: String) {
+        if (lastAutoMsg[id] == msg) return
+        lastAutoMsg[id] = msg
+        autoNote[id] = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(java.util.Date()) + " " + msg
+        logLine((accounts.firstOrNull { it.id == id }?.name ?: id) + ": " + msg)
+    }
+
+    fun pendingSummary(): String = "Waiting: ${pendingFire.size} reset action(s), ${chain.size} workflow(s) running"
     private val ended = HashMap<String, Pair<String, Long>>()
 
     private fun lim(id: String): Lim? {
@@ -583,7 +623,9 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
     private fun online(): Boolean {
         val cm = app.getSystemService(ConnectivityManager::class.java) ?: return true
         val n = cm.activeNetwork ?: return false
-        return cm.getNetworkCapabilities(n)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        val caps = cm.getNetworkCapabilities(n) ?: return false
+        // "Validated" means the connection really reaches the internet (not just joined to Wi-Fi).
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }
 
     /** Shows each account's saved limit (and its timer) on the dashboard even when the page cannot be read, e.g. offline. */
@@ -915,7 +957,11 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
             accounts.any { lim(it.id) != null && (it.prompts.isNotEmpty() || it.alarm != AlarmMode.OFF || it.chainAlways) }
         val wl = wakeLock ?: app.getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "claudex:monitor").also { it.setReferenceCounted(false); wakeLock = it }
-        if (need) wl.acquire(10 * 60_000L) else if (wl.isHeld) wl.release()
+        if (need) {
+            wl.acquire(10 * 60_000L)
+            // Something is waiting: also ask the system to wake the app as soon as any network exists, even if the app was killed.
+            if (now - lastWorkReq > 5 * 60_000L) { lastWorkReq = now; Scheduler.whenOnline(app) }
+        } else if (wl.isHeld) wl.release()
     }
 
     private fun wakeFor(ms: Long) {
@@ -927,8 +973,51 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
     fun batteryOk(): Boolean =
         runCatching { app.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(app.packageName) }.getOrDefault(true)
 
+    /** Continues a running workflow when Claude is idle, even if the "finished" moment was missed (offline, killed, asleep). */
+    private fun chainResume() {
+        if (chain.isEmpty() || !online()) return
+        val now = System.currentTimeMillis()
+        for (id in chain.toList()) {
+            if (live[id]?.state != State.READY) continue
+            if (now < (busyUntil[id] ?: 0L) || now < (suppressFinish[id] ?: 0L)) continue
+            if ((healthyAt[id] ?: 0L) < now - 15_000) continue  // the page must have been read very recently
+            sendNext(id, 1000)
+        }
+    }
+
+    /** Alarms are lost on reboot: put them back from the saved limits. */
+    private fun rescheduleAlarms() {
+        val now = System.currentTimeMillis()
+        for (a in accounts.toList()) {
+            val l = lim(a.id) ?: continue
+            val need = a.alarm != AlarmMode.OFF || a.prompts.isNotEmpty() || a.chainAlways
+            if (need && l.resetAt > now && scheduled[a.id] != l.resetAt) scheduleAlarm(a.id, l.resetAt, a.alarm != AlarmMode.OFF)
+        }
+    }
+
+    /** One routine that every wake-up path runs (start, network back, alarm, keep-alive job, boot, update): it misses nothing. */
+    fun catchUp() {
+        runCatching {
+            rescheduleAlarms()
+            // Steps that were already sent before the app was stopped must not be sent again.
+            accounts.toList().forEach { a ->
+                a.prompts.filter { prefs.getBoolean("sent_${it.id}", false) }.forEach { removePrompt(a.id, it.id) }
+            }
+            checkLimits(); hydrateLive(); runPending(); chainResume()
+        }.onFailure { CrashLog.saveOnce(app, it) }
+    }
+
+    /** Entry point for the keep-alive job, boot and app updates: restart the monitor and catch up. */
+    fun recover() {
+        wakeFor(3 * 60_000)
+        if (monitor) runCatching { ContextCompat.startForegroundService(app, Intent(app, MonitorService::class.java)) }
+        Scheduler.ensure(app)
+        handler.post { logLine("recovery run (boot, update or keep-alive)"); catchUp() }
+    }
+
     /** Called by the exact-time alarm: wakes the app and ends the limit right on time. */
     fun onAlarm(id: String) {
+        logLine((accounts.firstOrNull { it.id == id }?.name ?: id) + ": reset-time alarm fired")
         wakeFor(5 * 60_000)
         runCatching { ContextCompat.startForegroundService(app, Intent(app, MonitorService::class.java)) }
         handler.post {
@@ -959,8 +1048,8 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
     private val chain = HashSet<String>()
     private var chainRev by mutableIntStateOf(0)
 
-    private fun chainAdd(id: String) { chain.add(id); chainRev++ }
-    private fun chainDel(id: String) { if (chain.remove(id)) chainRev++ }
+    private fun chainAdd(id: String) { chain.add(id); chainRev++; prefs.edit().putBoolean("chain_$id", true).apply() }
+    private fun chainDel(id: String) { if (chain.remove(id)) chainRev++; prefs.edit().remove("chain_$id").apply() }
 
     /** True while a workflow is running for this account (observable from the UI). */
     fun isRunning(id: String): Boolean { chainRev; return chain.contains(id) }
@@ -987,6 +1076,7 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
         val a = accounts.firstOrNull { it.id == id } ?: return
         val p = a.prompts.firstOrNull()
         if (p == null) { chainDel(id); return }
+        if (System.currentTimeMillis() < (busyUntil[id] ?: 0L)) return  // a step is already being sent
         wakeFor(90_000 + lead + p.files.size * 3000L)
         if (live[id]?.state == State.LIMIT) { autoLog(id, "waiting: account still shows a limit"); return }
         if (live[id]?.state == State.WORKING) {
@@ -1002,8 +1092,13 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
         if (!send) chainDel(id)
         p.files.forEachIndexed { i, f -> handler.postDelayed({ attachFile(id, f) }, lead + i * 3000L) }
         val t0 = lead + p.files.size * 3000L + 1500
+        busyUntil[id] = System.currentTimeMillis() + t0 + 3500 + 6000
         handler.postDelayed({ if (p.text.isNotBlank()) insertText(id, p.text) }, t0)
-        if (send) handler.postDelayed({ views[id]?.evaluateJavascript(SEND_JS, null) }, t0 + 3500)
+        if (send) handler.postDelayed({
+            views[id]?.evaluateJavascript(SEND_JS, null)
+            prefs.edit().putBoolean("sent_${p.id}", true).apply()  // if the app dies now, this step is not sent twice
+        }, t0 + 3500)
+        else handler.postDelayed({ prefs.edit().putBoolean("sent_${p.id}", true).apply() }, t0 + 500)
         handler.postDelayed({ removePrompt(id, p.id) }, t0 + 4500)
     }
 

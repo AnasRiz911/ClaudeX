@@ -134,3 +134,11 @@
 - Fix: a reset noticed while offline was dropped after 30 minutes. Waiting reset actions now last 12 hours and survive app restarts.
 - A banner and Diagnostics line warn when Android battery optimisation is limiting the app, with an Allow button.
 - Each account card and Diagnostics show what automation is doing ("limit ended, waiting for page", "sending step ...", "waiting: Claude is still working").
+
+## Android 1.8.0
+
+- Background-safe engine: one catch-up routine that every wake-up path runs (app start, connection returning, reset-time alarm, 15-minute keep-alive job, reboot, app update), so nothing is missed.
+- Survives process death: a WorkManager keep-alive restarts the app every 15 minutes and, whenever something is waiting, as soon as any network is available. Boot and update restart the monitor and put alarms back from saved limits.
+- Saved progress: running workflows continue after a restart; a step that was already sent is never sent twice; duplicate sends are blocked; a workflow resumes when Claude is idle even if the "finished" moment was missed while offline.
+- A connection only counts as online when it really reaches the internet (validated).
+- Settings: Background safety card (battery, notifications, exact alarms, monitor heartbeat, waiting actions) with fix buttons, and an Automation log with Copy.
