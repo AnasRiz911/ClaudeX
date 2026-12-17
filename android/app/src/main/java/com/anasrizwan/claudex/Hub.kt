@@ -291,6 +291,8 @@ object Hub {
     val pageBgMap = mutableStateMapOf<String, Int>()
     /** What the app sees per account (page state, usage request result), shown in Settings > Diagnostics. */
     val diag = mutableStateMapOf<String, String>()
+    /** What the usage screen text looked like when read as a backup. */
+    val probeNote = mutableStateMapOf<String, String>()
     /** Why an account has no usage figure yet, shown on its card. */
     val usageNote = mutableStateMapOf<String, String>()
     /** When each account's page was last read successfully. */
@@ -515,7 +517,7 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
     private val usageTick = object : Runnable {
         override fun run() {
             accounts.toList().forEach { probeUsage(it.id) }
-            handler.postDelayed(this, 120_000)
+            handler.postDelayed(this, 300_000)
         }
     }
 
@@ -599,6 +601,63 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
         }
     }
 
+    private class Win(val pct: Float, val at: Long, val tag: String, val hours: Double)
+
+    private val sessionRe = Regex("five.?hour|(^|[^a-z0-9])5h([^a-z0-9]|\$)|session|5.?hr")
+    private val weekRe = Regex("seven.?day|(^|[^a-z0-9])7d([^a-z0-9]|\$)|week")
+    private val variantRe = Regex("opus|sonnet|haiku|oauth|cowork|omelette|scoped|apps")
+
+    /** Walks the whole reply (objects and lists) and collects everything that looks like a usage window. */
+    private fun scanWindows(o: Any?, path: String, out: MutableList<Win>, depth: Int = 0) {
+        if (depth > 6) return
+        if (o is JSONObject) {
+            winFrom(o, path)?.let { out.add(it) }
+            val ks = o.keys()
+            while (ks.hasNext()) { val k = ks.next(); scanWindows(o.opt(k), "$path.$k", out, depth + 1) }
+        } else if (o is JSONArray) {
+            for (i in 0 until o.length()) scanWindows(o.opt(i), "$path.$i", out, depth + 1)
+        }
+    }
+
+    private fun winFrom(o: JSONObject, path: String): Win? {
+        var pct = Double.NaN
+        for (k in listOf("utilization", "used_percent", "percent_used", "percentage", "percent", "usage_percent", "pct")) {
+            val x = o.optDouble(k, Double.NaN)
+            if (!x.isNaN()) { pct = x; break }
+        }
+        if (pct.isNaN()) {
+            val used = o.optDouble("used", Double.NaN)
+            val lim = o.optDouble("limit", Double.NaN)
+            if (used.isNaN() || lim.isNaN() || lim <= 0) return null
+            pct = used / lim * 100
+        } else if (pct <= 1.0 && (o.has("fraction") || path.contains("fraction", true) || path.contains("windows", true))) pct *= 100
+        val tag = StringBuilder(path.lowercase())
+        for (k in listOf("id", "name", "type", "kind", "window", "period", "label", "scope", "key", "title")) {
+            val t = o.optString(k, "")
+            if (t.isNotBlank() && t != "null") tag.append(' ').append(t.lowercase())
+        }
+        var hours = Double.NaN
+        for ((k, f) in listOf("window_hours" to 1.0, "duration_hours" to 1.0, "window_minutes" to 1.0 / 60, "window_seconds" to 1.0 / 3600)) {
+            val x = o.optDouble(k, Double.NaN)
+            if (!x.isNaN()) { hours = x * f; break }
+        }
+        val r = o.opt("resets_at") ?: o.opt("reset_at") ?: o.opt("resets") ?: o.opt("ends_at")
+        val at = when (r) {
+            is Number -> r.toLong().let { if (it > 1_000_000_000_000L) it else it * 1000 }
+            is String -> isoMs(r)
+            else -> 0L
+        }
+        return Win(pct.toFloat().coerceIn(0f, 100f), at, tag.toString(), hours)
+    }
+
+    private fun pickSession(ws: List<Win>): Win? =
+        ws.firstOrNull { sessionRe.containsMatchIn(it.tag) && !variantRe.containsMatchIn(it.tag) }
+            ?: ws.firstOrNull { it.hours in 4.0..6.0 }
+
+    private fun pickWeek(ws: List<Win>): Win? =
+        ws.firstOrNull { weekRe.containsMatchIn(it.tag) && !variantRe.containsMatchIn(it.tag) }
+            ?: ws.firstOrNull { it.hours in 150.0..180.0 }
+
     /** Reads one usage window: a percentage (or a 0..1 fraction) and a reset time given as text or epoch seconds. */
     private fun winOf(o: JSONObject, fraction: Boolean): Pair<Float, Long>? {
         var v = Double.NaN
@@ -673,7 +732,7 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
                 " · usage HTTP " + (d?.optInt("st") ?: 0) +
                 (d?.optString("keys")?.takeIf { it.isNotBlank() }?.let { " · fields: ${it.take(90)}" } ?: "") +
                 (d?.optString("err")?.takeIf { it.isNotBlank() }?.let { " · error: $it" } ?: "") +
-                (d?.optString("f")?.takeIf { it.isNotBlank() }?.let { " · five_hour=$it" } ?: "") +
+                (d?.optString("f")?.takeIf { it.isNotBlank() }?.let { " · non-null: $it" } ?: "") +
                 (d?.optString("m")?.takeIf { it.isNotBlank() }?.let { " · message_limit=$it" } ?: "")
             // Sign-in check: the usage request only succeeds for a signed-in session.
             val httpSt = d?.optInt("st") ?: 0
@@ -725,12 +784,18 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
             s.optJSONObject("usage")?.let { u0 ->
                 val u = u0.optJSONObject("usage") ?: u0
                 // Look for the windows everywhere the reply might keep them (five_hour / seven_day, or message_limit.windows).
-                val f5 = findWindow(u, listOf("five_hour", "5h"))
-                val f7 = findWindow(u, listOf("seven_day", "7d"))
+                var f5 = findWindow(u, listOf("five_hour", "5h"))
+                var f7 = findWindow(u, listOf("seven_day", "7d"))
+                if (f5 == null || f7 == null) {
+                    // The reply may keep its windows in lists or in newer fields: scan all of it.
+                    val ws = ArrayList<Win>()
+                    scanWindows(u, "", ws)
+                    if (f5 == null) { val w5 = pickSession(ws); if (w5 != null) f5 = w5.pct to w5.at }
+                    if (f7 == null) { val w7 = pickWeek(ws); if (w7 != null) f7 = w7.pct to w7.at }
+                }
                 if (f5 != null) { fivePct = f5.first; fiveAt = f5.second }
                 if (f7 != null) { weekPct = f7.first; weekAt = f7.second }
-                usageNote[id] = if (f5 == null && f7 == null)
-                    "Claude's reply has no session figure (five_hour=${d?.optString("f").orEmpty().ifBlank { "n/a" }})" else ""
+                usageNote[id] = if (f5 == null && f7 == null) "Claude's reply has no usage figures (five_hour is empty)" else ""
                 val tt = d?.optLong("t", 0L) ?: 0L
                 if (tt > 0L) usageAt = tt
                 if (fivePct != prev.fivePct || weekPct != prev.weekPct || fiveAt != prev.fiveAt || weekAt != prev.weekAt || usageAt != prev.usageAt) {
@@ -759,41 +824,57 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
 
     /** A hidden second page of the same account that reads claude.ai/settings/usage for the session timer. */
     @SuppressLint("SetJavaScriptEnabled")
+    private var probing = false
+
     private fun probeUsage(id: String) {
-        if ((live[id]?.fivePct ?: -1f) >= 0f) return  // exact numbers already come from the usage endpoint
-        val st = live[id]?.state ?: return
-        if (st == State.SIGN_IN || st == State.UNKNOWN) return
-        val p = probes.getOrPut(id) {
-            WebView(app).apply {
-                if (isolated) WebViewCompat.setProfile(this, profile(id))
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                webViewClient = WebViewClient()
-            }
+        if (probing) return
+        val cur0 = live[id] ?: return
+        if (cur0.fivePct >= 0f && cur0.weekPct >= 0f) return  // exact numbers already come from the usage reply
+        if (cur0.state == State.SIGN_IN || cur0.state == State.UNKNOWN || !online()) return
+        probing = true
+        val p = WebView(MutableContextWrapper(app))
+        try {
+            if (isolated) WebViewCompat.setProfile(p, profile(id))
+            p.settings.javaScriptEnabled = true
+            p.settings.domStorageEnabled = true
+            p.webViewClient = WebViewClient()
+            p.loadUrl(USAGE_URL)
+        } catch (e: Exception) {
+            runCatching { p.destroy() }
+            probing = false
+            return
         }
-        p.loadUrl(USAGE_URL)
         handler.postDelayed({
             p.evaluateJavascript(USAGE_JS) { raw ->
-                val txt = runCatching { JSONTokener(raw).nextValue() as? String }.getOrNull() ?: return@evaluateJavascript
-                val o = runCatching { JSONObject(txt) }.getOrNull() ?: return@evaluateJavascript
-                if (o.optBoolean("login")) return@evaluateJavascript
-                val now = System.currentTimeMillis()
-                var at = 0L
-                val r = o.optJSONArray("reset")
-                if (r != null) for (i in 0 until r.length()) {
-                    at = parseReset(r.getString(i), now)
-                    if (at > 0) break
+                try {
+                    val txt = runCatching { JSONTokener(raw).nextValue() as? String }.getOrNull() ?: return@evaluateJavascript
+                    val o = runCatching { JSONObject(txt) }.getOrNull() ?: return@evaluateJavascript
+                    if (o.optBoolean("login")) return@evaluateJavascript
+                    val now = System.currentTimeMillis()
+                    val dump = o.optJSONArray("dump")
+                    val lines = ArrayList<String>()
+                    if (dump != null) for (i in 0 until dump.length()) lines.add(dump.getString(i).take(50))
+                    probeNote[id] = if (lines.isEmpty()) "no % or reset text found" else lines.take(4).joinToString(" | ")
+                    var cur = live[id] ?: return@evaluateJavascript
+                    val sj = o.optJSONObject("s")
+                    if (sj != null) {
+                        val v = sj.optDouble("p", Double.NaN)
+                        if (!v.isNaN()) cur = cur.copy(usedPct = v.toInt())
+                        val at = parseReset(sj.optString("r"), now)
+                        if (at > 0) cur = cur.copy(sessionResetAt = at)
+                    }
+                    val wj = o.optJSONObject("w")
+                    if (wj != null) {
+                        val v = wj.optDouble("p", Double.NaN)
+                        if (!v.isNaN() && cur.weekPct < 0f) cur = cur.copy(weekPct = v.toFloat().coerceIn(0f, 100f))
+                    }
+                    live[id] = cur
+                } finally {
+                    runCatching { p.destroy() }
+                    probing = false
                 }
-                var pct = -1
-                val pc = o.optJSONArray("pct")
-                if (pc != null) for (i in 0 until pc.length()) {
-                    val m = Regex("(\\d{1,3})\\s*%").find(pc.getString(i))
-                    if (m != null) { pct = m.groupValues[1].toInt(); break }
-                }
-                val cur = live[id] ?: return@evaluateJavascript
-                live[id] = cur.copy(sessionResetAt = at, usedPct = pct)
             }
-        }, 8000)
+        }, 9000)
     }
 
     // ---------- reset handling ----------
@@ -971,7 +1052,7 @@ var m=t.match(/[^\n]*(usage limit|limit reached|hit your (usage )?limit|reached 
 var ok=!!document.querySelector('[contenteditable="true"],textarea')||t.length>400;
 var err=t.length<1500&&/web page not available|this site can.t be reached|err_[a-z_]+|no internet|check your connection/i.test(t);
 var cxbg=(function(){var el=document.elementFromPoint(Math.floor(window.innerWidth/2),Math.max(0,window.innerHeight-6));while(el){var c=getComputedStyle(el).backgroundColor;if(c&&c!=='transparent'&&!/,\s*0\)$/.test(c))return c;el=el.parentElement;}return '';})();
-function cxFetch(o){fetch('/api/organizations/'+o+'/usage',{credentials:'include'}).then(function(r){window.__cxS=r.status;return r.json();}).then(function(j){window.__cxU=j;window.__cxK=Object.keys(j||{}).join(',');window.__cxT=Date.now();window.__cxF=JSON.stringify(j&&j.five_hour).slice(0,90);window.__cxM=JSON.stringify(j&&j.message_limit).slice(0,160);}).catch(function(e){window.__cxE=String(e).slice(0,80);});}
+function cxFetch(o){fetch('/api/organizations/'+o+'/usage',{credentials:'include'}).then(function(r){window.__cxS=r.status;return r.json();}).then(function(j){window.__cxU=j;window.__cxK=Object.keys(j||{}).join(',');window.__cxT=Date.now();window.__cxF=(function(o){var a=[];for(var k in o){var v=o[k];if(v!==null&&v!==undefined){var s=JSON.stringify(v);a.push(k+'='+(s.length>70?s.slice(0,70)+'...':s));}}return a.join(' | ').slice(0,600);})(j||{});window.__cxM=JSON.stringify(j&&j.message_limit).slice(0,160);}).catch(function(e){window.__cxE=String(e).slice(0,80);});}
 var org=((document.cookie.split('; ').filter(function(r){return r.indexOf('lastActiveOrg=')===0;})[0])||'').split('=')[1];
 if(location.hostname==='claude.ai'&&(!window.__cxAt||Date.now()-window.__cxAt>45000)){window.__cxAt=Date.now();
 if(org){cxFetch(org);}else{fetch('/api/organizations',{credentials:'include'}).then(function(r){return r.json();}).then(function(l){var o=l&&l[0]&&l[0].uuid;if(o){cxFetch(o);}else{window.__cxE='no org';}}).catch(function(e){window.__cxE=String(e).slice(0,80);});}}
@@ -981,9 +1062,8 @@ return JSON.stringify({bg:cxbg,usage:window.__cxU||null,diag:{org:!!org,st:windo
     private val USAGE_JS = """(function(){
 var t=(document.body&&document.body.innerText)||'';
 var L=t.split('\n').map(function(x){return x.trim();}).filter(Boolean);
-return JSON.stringify({reset:L.filter(function(x){return /reset/i.test(x);}).slice(0,4),
-pct:L.filter(function(x){return /\d+\s*%/.test(x);}).slice(0,4),
-login:/^\/(login|logout)/.test(location.pathname)});
+function sec(re){var i=-1;for(var k=0;k<L.length;k++){if(re.test(L[k])){i=k;break;}}if(i<0)return null;var blk=L.slice(i,i+6);var p=null,r=null;for(var j=0;j<blk.length;j++){var m=blk[j].match(/(\d{1,3}(?:\.\d+)?)\s*%/);if(m&&p===null)p=parseFloat(m[1]);if(/reset/i.test(blk[j])&&r===null)r=blk[j];}return {p:p,r:r};}
+return JSON.stringify({s:sec(/current session|^session/i),w:sec(/weekly|all models|7.?day/i),dump:L.filter(function(x){return /%|reset/i.test(x);}).slice(0,10),login:/^\/(login|logout)/.test(location.pathname)});
 })()"""
 
     private val CLICK_CONTINUE_JS = """(function(){

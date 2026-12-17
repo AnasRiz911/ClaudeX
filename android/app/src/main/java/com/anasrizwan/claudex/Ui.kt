@@ -228,7 +228,7 @@ private fun Switcher(onPick: (String) -> Unit) {
         items(Hub.accounts, key = { it.id }) { a ->
             val active = a.id == Hub.activeId
             val st = Hub.live[a.id]?.state ?: State.UNKNOWN
-            val pct = Hub.live[a.id]?.fivePct ?: -1f
+            val pct = Hub.live[a.id]?.let { if (it.fivePct >= 0f) it.fivePct else it.usedPct.toFloat() } ?: -1f
             Column(
                 Modifier.clip(RoundedCornerShape(24.dp))
                     .scale(animateFloatAsState(if (active) 1.06f else 1f, spring(0.38f, Spring.StiffnessMedium), label = "chip").value)
@@ -428,7 +428,10 @@ private fun AccountCard(
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            UsageBars(l, now, Hub.usageNote[a.id].orEmpty())
+            UsageBars(
+                if (l.fivePct < 0f && l.usedPct >= 0) l.copy(fivePct = l.usedPct.toFloat(), fiveAt = l.sessionResetAt) else l,
+                now, Hub.usageNote[a.id].orEmpty()
+            )
             if (l.state == State.LIMIT) {
                 if (l.resetAt > 0) ClockBlock(
                     "Resets in", clock(l.resetAt - now),
@@ -523,6 +526,7 @@ private fun SettingsScreen() {
                     Column {
                         Text(a.name, fontWeight = FontWeight.SemiBold)
                         Text(Hub.diag[a.id] ?: "waiting for the page to load (open this account once)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Hub.probeNote[a.id]?.let { Text("usage page: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     }
                 }
                 Text("If the usage bars stay empty, send this to the developer.", style = MaterialTheme.typography.bodySmall)

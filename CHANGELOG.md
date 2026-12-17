@@ -124,3 +124,9 @@
 - Usage: the session and weekly figures are now read from every place Claude's reply may keep them (five_hour / seven_day, message_limit windows, nested), with percent or fraction values and reset times as text or epoch seconds.
 - When no figure is found the account card says why, and Settings > Diagnostics shows the raw five_hour and message_limit values Claude returned.
 - Usage panel restyled to match the app: a tonal rounded panel with clearer bars; the thin bar on each account chip is easier to see.
+
+## Android 1.7.2
+
+- Usage: Claude now returns `five_hour = null`, so the app scans the whole usage reply (objects and lists, including the newer limits and meter fields) for session and weekly windows, in any of the naming styles seen so far.
+- Backup: when the reply has no figures, the app reads the numbers from Claude's own usage screen text ("Current session", weekly), one account at a time. The reader browser is destroyed right after use, so memory stays low.
+- Diagnostics now lists every non-null field Claude returned and what the usage screen text showed, so a missing figure can be traced exactly.
