@@ -51,3 +51,13 @@ Account names and toggles are stored locally in your user data folder. Sign-in s
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Developer
+
+**Anas Rizwan** · [@AnasRiz911](https://github.com/AnasRiz911) · [anasrizz@proton.me](mailto:anasrizz@proton.me)
+
+## Legal
+
+ClaudeX is an unofficial tool, not affiliated with or endorsed by Anthropic. "Claude" and "Anthropic" belong to Anthropic. Provided "as is", without warranty. Legal enquiries: [anasrizz@proton.me](mailto:anasrizz@proton.me).
+
+Copyright © 2026 Anas Rizwan.
