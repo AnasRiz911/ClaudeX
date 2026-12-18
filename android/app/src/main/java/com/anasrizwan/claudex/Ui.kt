@@ -228,7 +228,7 @@ private fun Switcher(onPick: (String) -> Unit) {
         items(Hub.accounts, key = { it.id }) { a ->
             val active = a.id == Hub.activeId
             val st = Hub.live[a.id]?.state ?: State.UNKNOWN
-            val pct = Hub.live[a.id]?.let { if (it.fivePct >= 0f) it.fivePct else it.usedPct.toFloat() } ?: -1f
+            val pct = (Hub.live[a.id]?.let { if (it.fivePct >= 0f) it.fivePct else it.usedPct.toFloat() } ?: -1f).let { if (it >= 0f) it else Hub.meterPct(a.id) }
             Column(
                 Modifier.clip(RoundedCornerShape(24.dp))
                     .scale(animateFloatAsState(if (active) 1.06f else 1f, spring(0.38f, Spring.StiffnessMedium), label = "chip").value)
@@ -255,6 +255,7 @@ private fun Dashboard(onOpen: (String) -> Unit) {
     var delete by remember { mutableStateOf<Account?>(null) }
     var config by remember { mutableStateOf<Account?>(null) }
     var filter by remember { mutableIntStateOf(0) }
+    var capFor by remember { mutableStateOf<Account?>(null) }
 
     if (Hub.accounts.isEmpty()) {
         Column(Modifier.fillMaxSize().padding(32.dp), Arrangement.Center, Alignment.CenterHorizontally) {
@@ -291,11 +292,17 @@ private fun Dashboard(onOpen: (String) -> Unit) {
                 Modifier.animateItem(placementSpec = spring<IntOffset>(0.6f, Spring.StiffnessMediumLow))
                     .animateContentSize(spring<IntSize>(0.6f, Spring.StiffnessMediumLow)),
                 onOpen = { onOpen(a.id) }, onAutomation = { config = a },
-                onRename = { rename = a }, onReload = { Hub.reload(a.id) }, onDelete = { delete = a }, onClearLimit = { Hub.clearLimit(a.id) }
+                onRename = { rename = a }, onReload = { Hub.reload(a.id) }, onDelete = { delete = a }, onClearLimit = { Hub.clearLimit(a.id) }, onSetCap = { capFor = a }
             )
         }
     }
     config?.let { a -> ConfigDialog(a.id) { config = null } }
+    capFor?.let { a ->
+        NameDialog(
+            "Messages per window (blank = learn it)",
+            (Hub.meter[a.id]?.manualCap ?: 0).let { if (it > 0) "$it" else "" }, "Save", { capFor = null }
+        ) { Hub.setManualCap(a.id, it.trim().toIntOrNull() ?: 0); capFor = null }
+    }
     rename?.let { a -> NameDialog("Rename account", a.name, "Save", { rename = null }) { Hub.rename(a.id, it); rename = null } }
     delete?.let { a ->
         ConfirmDialog(
@@ -381,7 +388,7 @@ private fun Pill(text: String) {
 @Composable
 private fun AccountCard(
     a: Account, l: Live, now: Long, modifier: Modifier,
-    onOpen: () -> Unit, onAutomation: () -> Unit, onRename: () -> Unit, onReload: () -> Unit, onDelete: () -> Unit, onClearLimit: () -> Unit
+    onOpen: () -> Unit, onAutomation: () -> Unit, onRename: () -> Unit, onReload: () -> Unit, onDelete: () -> Unit, onClearLimit: () -> Unit, onSetCap: () -> Unit
 ) {
     var menu by remember { mutableStateOf(false) }
     val sc = stateColor(l.state)
@@ -412,6 +419,7 @@ private fun AccountCard(
                         DropdownMenuItem({ Text("Rename") }, { menu = false; onRename() })
                         DropdownMenuItem({ Text("Reload page") }, { menu = false; onReload() })
                         if (l.state == State.LIMIT) DropdownMenuItem({ Text("Clear limit (mark ready)") }, { menu = false; onClearLimit() })
+                        DropdownMenuItem({ Text("Set message limit") }, { menu = false; onSetCap() })
                         DropdownMenuItem({ Text("Automation") }, { menu = false; onAutomation() })
                         DropdownMenuItem({ Text("Remove account", color = MaterialTheme.colorScheme.error) }, { menu = false; onDelete() })
                     }
@@ -430,7 +438,8 @@ private fun AccountCard(
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            UsageBars(
+            if (l.fivePct < 0f && l.weekPct < 0f && l.usedPct < 0) MeterPanel(a.id, now, Hub.usageNote[a.id].orEmpty())
+            else UsageBars(
                 if (l.fivePct < 0f && l.usedPct >= 0) l.copy(fivePct = l.usedPct.toFloat(), fiveAt = l.sessionResetAt) else l,
                 now, Hub.usageNote[a.id].orEmpty()
             )
@@ -537,6 +546,7 @@ private fun SettingsScreen() {
                         Text(a.name, fontWeight = FontWeight.SemiBold)
                         Text(Hub.diag[a.id] ?: "waiting for the page to load (open this account once)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Hub.autoNote[a.id]?.let { Text("automation: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        Text(Hub.meterText(a.id), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Hub.probeNote[a.id]?.let { Text("usage page: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     }
                 }
@@ -1098,6 +1108,36 @@ private fun BackgroundSafetyCard() {
             if (tail.isEmpty()) Text("Nothing yet.", style = MaterialTheme.typography.bodySmall)
             tail.forEach { Text(it, style = MaterialTheme.typography.labelSmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace) }
             if (tail.isNotEmpty()) TextButton({ clip.setText(androidx.compose.ui.text.AnnotatedString(Hub.logLines.joinToString("\n"))) }) { Text("Copy log") }
+        }
+    }
+}
+
+/** Usage estimate for accounts where Claude reports no figures (free plans): counts your messages per window. */
+@Composable
+private fun MeterPanel(id: String, now: Long, note: String) {
+    val m = Hub.meter[id] ?: Meter()
+    val active = m.start > 0 && now <= m.start + m.windowMs
+    val count = if (active) m.count else 0
+    val cap = Hub.cap(m)
+    val pct = if (cap > 0) (count * 100f / cap).coerceIn(0f, 100f) else -1f
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Messages this window (estimate)", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = muted)
+                Text(if (cap > 0) "$count of ~$cap" else "$count sent", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+            }
+            if (pct >= 0f) UsageBar(pct, Modifier.fillMaxWidth().height(8.dp))
+            Text(
+                buildString {
+                    if (active) append("Started ${countdown(now - m.start)} ago, est. reset in ${countdown(m.start + m.windowMs - now)}")
+                    else append("No messages counted in this window yet")
+                    if (cap <= 0) append(". The limit is learned the next time you hit it, or set it in the card menu.")
+                    else if (m.manualCap == 0) append(". Limit learned from your past limit hits.")
+                },
+                style = MaterialTheme.typography.labelSmall, color = muted
+            )
+            if (note.isNotBlank()) Text(note, style = MaterialTheme.typography.labelSmall, color = muted)
         }
     }
 }

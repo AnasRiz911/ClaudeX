@@ -176,6 +176,7 @@ object Hub {
             if (t > 0L) pendingFire[ac.id] = t
         }
         logLines = runCatching { File(a.filesDir, "automation.log").readLines().takeLast(40) }.getOrDefault(emptyList())
+        accounts.forEach { ac -> loadMeter(ac.id)?.let { meter[ac.id] = it } }
         accounts.forEach { ac -> if (prefs.getBoolean("chain_${ac.id}", false)) chain.add(ac.id) }  // running workflows continue after a restart
         // As soon as a working (validated) connection appears, catch up on everything that was waiting.
         runCatching {
@@ -292,7 +293,7 @@ object Hub {
 
     fun remove(id: String) {
         lastUsed.remove(id); deaths.remove(id); setLim(id, null); pendingFire.remove(id)
-        prefs.edit().remove("st_$id").remove("sess_$id").remove("usg_$id").remove("pend_$id").apply(); sessionInfo.remove(id)
+        prefs.edit().remove("st_$id").remove("sess_$id").remove("usg_$id").remove("pend_$id").remove("meter_$id").remove("mh_$id").remove("mw_$id").apply(); sessionInfo.remove(id)
         cancelAlarm(id)
         app.filesDir.listFiles()?.filter { it.name.startsWith("auto_$id") }?.forEach { it.delete() }
         prefs.edit().remove("url_$id").apply()
@@ -559,6 +560,97 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
     private class Lim(val since: Long, val resetAt: Long, val text: String)
 
     private val absent = HashMap<String, Int>()
+
+    // ---------- local usage meter (accounts where Claude reports no usage figures, e.g. free plans) ----------
+    val meter = mutableStateMapOf<String, Meter>()
+    private val lastUm = HashMap<String, Int>()
+    private val lastChat = HashMap<String, String>()
+    private val usesDom = HashSet<String>()
+
+    private fun saveMeter(id: String, m: Meter) {
+        meter[id] = m
+        prefs.edit().putString("meter_$id", JSONObject().put("c", m.count).put("s", m.start).put("mc", m.manualCap)
+            .put("lc", m.learnedCap).put("w", m.windowMs).put("wr", m.warned).toString()).apply()
+    }
+
+    private fun loadMeter(id: String): Meter? = prefs.getString("meter_$id", null)?.let { js ->
+        runCatching { JSONObject(js).let { o -> Meter(o.optInt("c"), o.optLong("s"), o.optInt("mc"), o.optInt("lc"), o.optLong("w", 5 * 3600_000L), o.optBoolean("wr")) } }.getOrNull()
+    }
+
+    fun cap(m: Meter) = if (m.manualCap > 0) m.manualCap else m.learnedCap
+
+    /** Percent of the estimated limit used in the current window, or -1 when there is no estimate yet. */
+    fun meterPct(id: String): Float {
+        val m = meter[id] ?: return -1f
+        val c = cap(m)
+        if (c <= 0) return -1f
+        if (m.start == 0L || System.currentTimeMillis() > m.start + m.windowMs) return 0f
+        return (m.count * 100f / c).coerceIn(0f, 100f)
+    }
+
+    fun meterText(id: String): String {
+        val m = meter[id] ?: return "meter: no messages counted yet"
+        return "meter: ${m.count} msg in window · limit ${if (cap(m) > 0) "~" + cap(m) + (if (m.manualCap > 0) " (set by you)" else " (learned)") else "unknown"} · window ${m.windowMs / 60_000} min"
+    }
+
+    private fun histOf(key: String): List<Long> = prefs.getString(key, "")?.split(",")?.mapNotNull { it.toLongOrNull() } ?: emptyList()
+    private fun histAdd(key: String, v: Long) { prefs.edit().putString(key, (histOf(key) + v).takeLast(8).joinToString(",")).apply() }
+    private fun median(l: List<Long>): Long = if (l.isEmpty()) 0L else l.sorted()[l.size / 2]
+
+    /**
+     * Counts messages sent from this account. The page's own count of your messages is used when available: only a rise of
+     * 1 or 2 on an already-loaded chat counts, so reloads and old chats loading in are ignored. A new chat's first message
+     * (the /new page turning into /chat/id) also counts. Without that marker, each start of a reply counts as one message.
+     */
+    private fun trackMessages(id: String, um: Int, chat: String, replyStarted: Boolean, now: Long) {
+        var add = 0
+        if (um > 0) usesDom.add(id)
+        val pc = lastChat[id]
+        val pu = lastUm[id]
+        if (id in usesDom) {
+            if (pc != null && pu != null) {
+                if (chat == pc) { if (um > pu && pu > 0 && um - pu <= 2) add = um - pu }
+                else if ((pc.startsWith("/new") || pc == "/") && um in 1..2) add = um
+            }
+        } else if (replyStarted) add = 1
+        lastChat[id] = chat
+        lastUm[id] = um
+        if (add > 0) addMessages(id, add, now)
+    }
+
+    private fun addMessages(id: String, n: Int, now: Long) {
+        var m = meter[id] ?: Meter()
+        if (m.start > 0 && now > m.start + m.windowMs) m = m.copy(count = 0, start = 0L, warned = false)
+        if (m.start == 0L) m = m.copy(start = now)
+        m = m.copy(count = m.count + n)
+        val c = cap(m)
+        if (c >= 3 && !m.warned && m.count * 10 >= c * 8) {
+            m = m.copy(warned = true)
+            accounts.firstOrNull { it.id == id }?.let { notify(it, "${it.name}: about ${m.count} of ~$c messages used", "Estimated from your messages. The limit may be close.") }
+        }
+        saveMeter(id, m)
+    }
+
+    /** A real limit was just hit: remember how many messages it took, so the estimate improves. */
+    private fun meterLimitHit(id: String, resetAt: Long, now: Long) {
+        val m = meter[id] ?: return
+        if (m.start == 0L || m.count < 1 || now > m.start + m.windowMs + 3600_000L) return
+        histAdd("mh_$id", m.count.toLong())
+        var w = m.windowMs
+        if (resetAt > m.start) {
+            val d = resetAt - m.start
+            if (d in 3_600_000L..43_200_000L) { histAdd("mw_$id", d); w = median(histOf("mw_$id")) }
+        }
+        saveMeter(id, m.copy(learnedCap = median(histOf("mh_$id")).toInt(), windowMs = w))
+        logLine((accounts.firstOrNull { it.id == id }?.name ?: id) + ": limit hit after ${m.count} messages (learning)")
+    }
+
+    private fun meterLimitEnd(id: String) {
+        val m = meter[id] ?: return
+        saveMeter(id, m.copy(count = 0, start = 0L, warned = false))
+    }
+
+    fun setManualCap(id: String, n: Int) { saveMeter(id, (meter[id] ?: Meter()).copy(manualCap = n.coerceIn(0, 1000))) }
     private val limitHits = HashMap<String, Int>()
     private val lastSave = HashMap<String, Long>()
     private val idle = HashMap<String, Int>()
@@ -651,6 +743,7 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
 
     private fun endLimit(id: String, l: Lim) {
         setLim(id, null)
+        meterLimitEnd(id)
         absent.remove(id)
         ended[id] = l.text to System.currentTimeMillis()
         live[id]?.let {
@@ -829,11 +922,13 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
                 limitHits[id] = hits
                 // A new limit must be seen on two checks in a row; a one-off flash of text is ignored.
                 if ((cur == null && hits >= 2) || (cur != null && cur.text != limit)) {
+                    val firstHit = cur == null
                     var at = parseReset(limit, now)
                     if (at == 0L && cur != null) at = cur.resetAt
                     if (at == 0L && prev.sessionResetAt > now) at = prev.sessionResetAt
                     cur = Lim(cur?.since ?: now, at, limit)
                     setLim(id, cur)
+                    if (firstHit) meterLimitHit(id, at, now)
                 }
             } else if (cur != null && cur.resetAt == 0L && !login) {
                 // No reset time is known, so trust the page, but only after several clean checks in a row.
@@ -848,6 +943,7 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
             val ra = cur?.resetAt ?: 0L
             val workingNow = s.optBoolean("working")
             idle[id] = if (workingNow) 0 else (idle[id] ?: 0) + 1
+            trackMessages(id, s.optInt("um", 0), s.optString("chat"), workingNow && prev.state != State.WORKING, now)
             // Claude can briefly show no stop button between steps, so WORKING is held for 3 quiet checks (~15 s).
             val stillWorking = prev.state == State.WORKING && !workingNow && (idle[id] ?: 0) < 3
             val state = when {
@@ -1105,6 +1201,12 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
         absent.remove(id); limitHits.remove(id)
         ended[id] = l.text to System.currentTimeMillis()
         live[id]?.let { live[id] = it.copy(state = State.READY, resetAt = 0L, limitText = "", limitSince = 0L) }
+        // a false limit must not teach the meter a wrong capacity
+        val h = histOf("mh_$id")
+        if (h.isNotEmpty()) {
+            prefs.edit().putString("mh_$id", h.dropLast(1).joinToString(",")).apply()
+            meter[id]?.let { saveMeter(id, it.copy(learnedCap = median(histOf("mh_$id")).toInt())) }
+        }
         autoLog(id, "limit cleared manually")
     }
 
@@ -1277,7 +1379,7 @@ function cxFetch(o){fetch('/api/organizations/'+o+'/usage',{credentials:'include
 var org=((document.cookie.split('; ').filter(function(r){return r.indexOf('lastActiveOrg=')===0;})[0])||'').split('=')[1];
 if(location.hostname==='claude.ai'&&(!window.__cxAt||Date.now()-window.__cxAt>45000)){window.__cxAt=Date.now();
 if(org){cxFetch(org);}else{fetch('/api/organizations',{credentials:'include'}).then(function(r){return r.json();}).then(function(l){var o=l&&l[0]&&l[0].uuid;if(o){cxFetch(o);}else{window.__cxE='no org';}}).catch(function(e){window.__cxE=String(e).slice(0,80);});}}
-return JSON.stringify({bg:cxbg,usage:window.__cxU||null,diag:{org:!!org,st:window.__cxS||0,t:window.__cxT||0,f:window.__cxF||'',m:window.__cxM||'',keys:window.__cxK||'',err:window.__cxE||''},url:location.href,title:document.title,working:working,cont:cont,ok:ok,err:err,limit:lim,login:/^\/(login|logout)/.test(location.pathname)});
+return JSON.stringify({um:document.querySelectorAll('[data-testid="user-message"]').length,chat:location.pathname,bg:cxbg,usage:window.__cxU||null,diag:{org:!!org,st:window.__cxS||0,t:window.__cxT||0,f:window.__cxF||'',m:window.__cxM||'',keys:window.__cxK||'',err:window.__cxE||''},url:location.href,title:document.title,working:working,cont:cont,ok:ok,err:err,limit:lim,login:/^\/(login|logout)/.test(location.pathname)});
 })()"""
 
     private val USAGE_JS = """(function(){

@@ -34,3 +34,13 @@ data class Live(
     val weekAt: Long = 0L,
     val usageAt: Long = 0L,     // when the usage numbers were last read from Claude
 )
+
+/** Local estimate of an account's usage window, for accounts where Claude reports no usage figures (e.g. free plans). */
+data class Meter(
+    val count: Int = 0,              // messages counted in the current window
+    val start: Long = 0L,            // when the first message of this window was sent (0 = no window yet)
+    val manualCap: Int = 0,          // limit set by the user (0 = none)
+    val learnedCap: Int = 0,         // typical message count at past limit hits
+    val windowMs: Long = 5 * 3600_000L,
+    val warned: Boolean = false,
+)

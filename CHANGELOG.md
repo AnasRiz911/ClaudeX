@@ -159,3 +159,10 @@
 - Fix: "online" no longer waits for Android's connection validation, which could stall everything on some networks.
 - Usage: understands the used_percentage / resets_at_epoch field names used by Claude Code's limits block, and ignores a percent field that carries a timestamp. When Claude returns no figures the card says so and notes that limit timers still work.
 - The page scripts are now tested against mock Claude pages on every build (limit banners, false positives, working state, message box, send and continue buttons, usage screen).
+
+## Android 1.9.0
+
+- Usage meter for accounts where Claude reports no usage figures (free plans): counts the messages you send in each window, learns the limit from the times you hit it, and shows "N of ~M messages" with a bar, when the window started and an estimated reset. It replaces the "waiting for data" text on those accounts.
+- Set your own message limit per account from the card menu; a false limit that you clear is not used for learning.
+- A notification when about 80% of the estimated limit is used. The meter also drives the thin bar on each account chip.
+- Estimate only: other devices and the Claude app are not counted, and free limits vary with demand and message length.

@@ -30,6 +30,8 @@ s = status(dom(chat('<pre><code>if (limit reached) { usage limit }</code></pre>'
 s = status(dom('<main><h1>Sign in</h1></main>', { url: 'https://claude.ai/login' })); ok('login page', s.login && !s.ok);
 s = status(dom('<body>Web page not available</body>')); ok('error page is flagged', s.err);
 s = status(dom(chat('', '<button>Continue</button>'))); ok('continue button found', s.cont);
+s = status(dom(chat())); ok('counts your messages and reports the chat path', s.um === 1 && s.chat === '/chat/abc');
+s = status(dom('<main>' + composer + '</main>', { url: 'https://claude.ai/new' })); ok('new chat: zero messages, /new path', s.um === 0 && s.chat === '/new');
 let w = dom(chat()); ok('draft: empty box -> 0', w.eval(js.DRAFT_JS) === '0');
 w.document.querySelector('[contenteditable]').textContent = 'typing'; ok('draft: typed text -> 1', w.eval(js.DRAFT_JS) === '1');
 ok('draft: no box -> -1', dom('<main></main>').eval(js.DRAFT_JS) === '-1');
