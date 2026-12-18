@@ -188,7 +188,7 @@ object Hub {
                         wakeFor(3 * 60_000)
                         handler.post {
                             isOnline = true
-                            logLine("connection is back, catching up")
+                            logThrottled("back", 60_000L, "connection is back, catching up")
                             catchUp()
                             handler.postDelayed({ checkNow() }, 3000)
                         }
@@ -577,6 +577,12 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
         runCatching { JSONObject(js).let { o -> Meter(o.optInt("c"), o.optLong("s"), o.optInt("mc"), o.optInt("lc"), o.optLong("w", 5 * 3600_000L), o.optBoolean("wr")) } }.getOrNull()
     }
 
+    /** Messages counted in the current window (0 when no window is open). */
+    fun meterCount(id: String): Int {
+        val m = meter[id] ?: return 0
+        return if (m.start > 0 && System.currentTimeMillis() <= m.start + m.windowMs) m.count else 0
+    }
+
     fun cap(m: Meter) = if (m.manualCap > 0) m.manualCap else m.learnedCap
 
     /** Percent of the estimated limit used in the current window, or -1 when there is no estimate yet. */
@@ -689,6 +695,15 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
             f.appendText(line + "\n")
             if (f.length() > 60_000) f.writeText(f.readLines().takeLast(200).joinToString("\n") + "\n")
         }
+    }
+
+    private val lastLogAt = HashMap<String, Long>()
+
+    private fun logThrottled(key: String, ms: Long, msg: String) {
+        val now = System.currentTimeMillis()
+        if (now - (lastLogAt[key] ?: 0L) < ms) return
+        lastLogAt[key] = now
+        logLine(msg)
     }
 
     private fun autoLog(id: String, msg: String) {
@@ -969,7 +984,13 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
                 }
                 if (f5 != null) { fivePct = f5.first; fiveAt = f5.second }
                 if (f7 != null) { weekPct = f7.first; weekAt = f7.second }
-                usageNote[id] = if (f5 == null && f7 == null) "Claude returned no usage figures for this account (often the case on free plans). Limit timers still work." else ""
+                val showFrom = u.optJSONObject("meter")?.optInt("show_from", 0) ?: 0
+                val noWindows = u.optJSONArray("limits")?.length() == 0
+                usageNote[id] = when {
+                    f5 != null || f7 != null -> ""
+                    showFrom > 0 && noWindows -> "Claude shows its own usage meter only from $showFrom% and reports no usage window now, so usage is likely below that."
+                    else -> "Claude returned no usage figures for this account (often the case on free plans). Limit timers still work."
+                }
                 val tt = d?.optLong("t", 0L) ?: 0L
                 if (tt > 0L) usageAt = tt
                 if (fivePct != prev.fivePct || weekPct != prev.weekPct || fiveAt != prev.fiveAt || weekAt != prev.weekAt || usageAt != prev.usageAt) {
@@ -1142,7 +1163,7 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
         wakeFor(3 * 60_000)
         if (monitor) runCatching { ContextCompat.startForegroundService(app, Intent(app, MonitorService::class.java)) }
         Scheduler.ensure(app)
-        handler.post { logLine("recovery run (boot, update or keep-alive)"); catchUp() }
+        handler.post { logThrottled("recover", 10 * 60_000L, "recovery run (boot, update or keep-alive)"); catchUp() }
     }
 
     /** Called by the exact-time alarm: wakes the app and ends the limit right on time. */

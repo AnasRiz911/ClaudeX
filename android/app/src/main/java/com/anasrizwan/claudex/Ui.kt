@@ -240,6 +240,8 @@ private fun Switcher(onPick: (String) -> Unit) {
                 Box(Modifier.size(10.dp).clip(CircleShape).background(stateColor(st)))
                 Spacer(Modifier.width(8.dp))
                 Text(a.name, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+                    val mc = Hub.meterCount(a.id)
+                    if (pct < 0f && mc > 0) Text("  $mc msg", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Spacer(Modifier.height(6.dp))
                 UsageBar(maxOf(pct, 0f), Modifier.fillMaxWidth().height(5.dp))
@@ -326,7 +328,8 @@ private fun Overview(now: Long) {
         val t = if (l.state == State.LIMIT && l.resetAt > now) l.resetAt else if (l.fiveAt > now) l.fiveAt else 0L
         if (t > 0) a.name to t else null
     }.minByOrNull { it.second }
-    val usages = lives.map { it.second.fivePct }.filter { it >= 0f }
+    val usages = lives.map { (a, l) -> if (l.fivePct >= 0f) l.fivePct else if (l.usedPct >= 0) l.usedPct.toFloat() else Hub.meterPct(a.id) }.filter { it >= 0f }
+    val msgs = lives.sumOf { Hub.meterCount(it.first.id) }
     Card(shape = RoundedCornerShape(32.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -349,7 +352,8 @@ private fun Overview(now: Long) {
                 "Next reset: ${next.first} in ${countdown(next.second - now)}",
                 fontWeight = FontWeight.SemiBold
             )
-            if (usages.isNotEmpty()) UsageRow("Average session usage", usages.average().toFloat(), 0L, now)
+            if (usages.isNotEmpty()) UsageRow("Average usage (figures and estimates)", usages.average().toFloat(), 0L, now)
+            if (msgs > 0) Text("Messages counted this window: $msgs", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 FilledTonalButton({ Hub.checkNow() }, enabled = !Hub.checking && Hub.isOnline, shape = RoundedCornerShape(50)) {
                     Text(if (Hub.checking) "Checking..." else "Check all now")
@@ -438,7 +442,7 @@ private fun AccountCard(
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            if (l.fivePct < 0f && l.weekPct < 0f && l.usedPct < 0) MeterPanel(a.id, now, Hub.usageNote[a.id].orEmpty())
+            if (l.fivePct < 0f && l.weekPct < 0f && l.usedPct < 0) MeterPanel(a.id, now, Hub.usageNote[a.id].orEmpty(), l.state == State.LIMIT, l.resetAt)
             else UsageBars(
                 if (l.fivePct < 0f && l.usedPct >= 0) l.copy(fivePct = l.usedPct.toFloat(), fiveAt = l.sessionResetAt) else l,
                 now, Hub.usageNote[a.id].orEmpty()
@@ -1114,26 +1118,35 @@ private fun BackgroundSafetyCard() {
 
 /** Usage estimate for accounts where Claude reports no figures (free plans): counts your messages per window. */
 @Composable
-private fun MeterPanel(id: String, now: Long, note: String) {
+private fun MeterPanel(id: String, now: Long, note: String, limited: Boolean, resetAt: Long) {
     val m = Hub.meter[id] ?: Meter()
     val active = m.start > 0 && now <= m.start + m.windowMs
-    val count = if (active) m.count else 0
+    val count = if (active || limited) m.count else 0
     val cap = Hub.cap(m)
-    val pct = if (cap > 0) (count * 100f / cap).coerceIn(0f, 100f) else -1f
+    val pct = if (limited) 100f else if (cap > 0) (count * 100f / cap).coerceIn(0f, 100f) else -1f
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Messages this window (estimate)", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = muted)
-                Text(if (cap > 0) "$count of ~$cap" else "$count sent", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    when { limited -> "Limit reached"; cap > 0 -> "$count of ~$cap"; else -> "$count sent" },
+                    style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold,
+                    color = if (limited) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                )
             }
             if (pct >= 0f) UsageBar(pct, Modifier.fillMaxWidth().height(8.dp))
             Text(
                 buildString {
-                    if (active) append("Started ${countdown(now - m.start)} ago, est. reset in ${countdown(m.start + m.windowMs - now)}")
-                    else append("No messages counted in this window yet")
-                    if (cap <= 0) append(". The limit is learned the next time you hit it, or set it in the card menu.")
-                    else if (m.manualCap == 0) append(". Limit learned from your past limit hits.")
+                    if (limited) {
+                        append(if (count > 0) "Reached after $count messages" else "Reached (messages before this were not counted)")
+                        append(if (resetAt > now) ", resets at ${resetStamp(resetAt, now)} (in ${countdown(resetAt - now)})" else ", reset time not shown")
+                    } else {
+                        if (active) append("Started ${countdown(now - m.start)} ago, est. reset in ${countdown(m.start + m.windowMs - now)}")
+                        else append("No messages counted in this window yet")
+                        if (cap <= 0) append(". The limit is learned the next time you hit it, or set it in the card menu.")
+                        else if (m.manualCap == 0) append(". Limit learned from your past limit hits.")
+                    }
                 },
                 style = MaterialTheme.typography.labelSmall, color = muted
             )

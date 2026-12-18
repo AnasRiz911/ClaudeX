@@ -166,3 +166,10 @@
 - Set your own message limit per account from the card menu; a false limit that you clear is not used for learning.
 - A notification when about 80% of the estimated limit is used. The meter also drives the thin bar on each account chip.
 - Estimate only: other devices and the Claude app are not counted, and free limits vary with demand and message length.
+
+## Android 1.9.1
+
+- The usage estimate now shows everywhere usage is shown: a message count on each account chip until a limit estimate exists, the Overview average (figures and estimates) plus total messages counted, and the dashboard cards.
+- Accounts that are limited show "Limit reached" with a full bar, the exact reset time and how many messages it took, instead of "0 sent".
+- When Claude reports no usage window, the card now explains it using Claude's own meter thresholds (its meter only shows from 70%).
+- The Automation log no longer fills with repeated recovery and connection lines.
