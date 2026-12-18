@@ -692,7 +692,7 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
 
     private fun winFrom(o: JSONObject, path: String): Win? {
         var pct = Double.NaN
-        for (k in listOf("utilization", "used_percent", "percent_used", "percentage", "percent", "usage_percent", "pct")) {
+        for (k in listOf("utilization", "used_percentage", "used_percent", "percent_used", "percentage", "percent", "usage_percent", "pct")) {
             val x = o.optDouble(k, Double.NaN)
             if (!x.isNaN()) { pct = x; break }
         }
@@ -712,13 +712,14 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
             val x = o.optDouble(k, Double.NaN)
             if (!x.isNaN()) { hours = x * f; break }
         }
-        val r = o.opt("resets_at") ?: o.opt("reset_at") ?: o.opt("resets") ?: o.opt("ends_at")
+        val r = o.opt("resets_at") ?: o.opt("reset_at") ?: o.opt("resets_at_epoch") ?: o.opt("resets") ?: o.opt("ends_at")
         val at = when (r) {
             is Number -> r.toLong().let { if (it > 1_000_000_000_000L) it else it * 1000 }
             is String -> isoMs(r)
             else -> 0L
         }
-        return Win(pct.toFloat().coerceIn(0f, 100f), at, tag.toString(), hours)
+        if (pct < 0.0 || pct > 100.0) return null
+        return Win(pct.toFloat(), at, tag.toString(), hours)
     }
 
     private fun pickSession(ws: List<Win>): Win? =
@@ -732,13 +733,15 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
     /** Reads one usage window: a percentage (or a 0..1 fraction) and a reset time given as text or epoch seconds. */
     private fun winOf(o: JSONObject, fraction: Boolean): Pair<Float, Long>? {
         var v = Double.NaN
-        for (k in listOf("utilization", "used_percent", "percent_used", "percentage", "percent")) {
+        for (k in listOf("utilization", "used_percentage", "used_percent", "percent_used", "percentage", "percent")) {
             val x = o.optDouble(k, Double.NaN)
             if (!x.isNaN()) { v = x; break }
         }
         if (v.isNaN()) return null
-        val pct = (if (fraction) v * 100 else v).toFloat().coerceIn(0f, 100f)
-        val r = o.opt("resets_at") ?: o.opt("reset_at") ?: o.opt("resets")
+        val raw = if (fraction) v * 100 else v
+        if (raw < 0.0 || raw > 100.0) return null  // a value like 1.7e9 is a timestamp leaking into the percent field
+        val pct = raw.toFloat()
+        val r = o.opt("resets_at") ?: o.opt("resets_at_epoch") ?: o.opt("reset_at") ?: o.opt("resets")
         val at = when (r) {
             is Number -> r.toLong().let { if (it > 1_000_000_000_000L) it else it * 1000 }
             is String -> isoMs(r)
@@ -870,7 +873,7 @@ ${JSONObject.quote(pf.name)},${JSONObject.quote(pf.mime)},'$b64')"""
                 }
                 if (f5 != null) { fivePct = f5.first; fiveAt = f5.second }
                 if (f7 != null) { weekPct = f7.first; weekAt = f7.second }
-                usageNote[id] = if (f5 == null && f7 == null) "Claude's reply has no usage figures (five_hour is empty)" else ""
+                usageNote[id] = if (f5 == null && f7 == null) "Claude returned no usage figures for this account (often the case on free plans). Limit timers still work." else ""
                 val tt = d?.optLong("t", 0L) ?: 0L
                 if (tt > 0L) usageAt = tt
                 if (fivePct != prev.fivePct || weekPct != prev.weekPct || fiveAt != prev.fiveAt || weekAt != prev.weekAt || usageAt != prev.usageAt) {

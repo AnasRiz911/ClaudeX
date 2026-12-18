@@ -32,6 +32,13 @@ jobs:
           IFS=. read -r MA MI PA <<< "$V"
           echo "name=$V" >> "$GITHUB_OUTPUT"
           echo "code=$((MA*10000 + MI*100 + PA))" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - name: Test page scripts against mock Claude pages
+        working-directory: android/tests
+        run: |
+          npm install --no-audit --no-fund
+          node page-scripts.test.js
       - name: Decode signing key
         env: { B64: '${{ secrets.ANDROID_KEYSTORE_B64 }}' }
         run: |

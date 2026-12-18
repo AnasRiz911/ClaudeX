@@ -154,3 +154,11 @@
 - New: "Clear limit (mark ready)" in an account's menu for a false or stuck limit; the same banner is then ignored for 15 minutes.
 - Fix: "online" no longer requires Android's connection validation, which could stay false on some networks and stall every check. Validation is only used to trigger the catch-up when a connection returns.
 - Page scripts are now tested in the build against mock Claude pages (idle, working, limit banner, replies mentioning limits, login, error page, send, continue, draft check, usage screen); a failing test stops the release.
+
+## Android 1.8.2
+
+- Fix: a Claude reply (or your own message) that merely mentions "usage limit" or "limit reached" was treated as a real limit. Limit banners are now read only from outside the chat messages, code blocks and the message box, and a new limit must be seen on two checks in a row.
+- New: "Clear limit (mark ready)" in the account menu for a false or stuck limit.
+- Fix: "online" no longer waits for Android's connection validation, which could stall everything on some networks.
+- Usage: understands the used_percentage / resets_at_epoch field names used by Claude Code's limits block, and ignores a percent field that carries a timestamp. When Claude returns no figures the card says so and notes that limit timers still work.
+- The page scripts are now tested against mock Claude pages on every build (limit banners, false positives, working state, message box, send and continue buttons, usage screen).
