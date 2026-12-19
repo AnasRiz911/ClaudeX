@@ -240,17 +240,17 @@ fun LockSettingsCard() {
             if (Lock.enabled) {
                 HorizontalDivider()
                 if (bioOk) ToggleRow("Unlock with fingerprint", "Your PIN always works as the backup.", Lock.bio) { on ->
-                    if (on && act != null) Lock.promptBio(act, { Lock.setBio(true); note = "" }, { m -> if (m.isNotBlank()) note = m })
-                    else Lock.setBio(false)
+                    if (on && act != null) Lock.promptBio(act, { Lock.changeBio(true); note = "" }, { m -> if (m.isNotBlank()) note = m })
+                    else Lock.changeBio(false)
                 } else Text("No fingerprint is set up on this phone, so unlocking uses the PIN.", style = MaterialTheme.typography.bodySmall)
                 Text("Lock after leaving the app", fontWeight = FontWeight.SemiBold)
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(0 to "Immediately", 30 to "30 s", 60 to "1 min", 300 to "5 min", 900 to "15 min").forEach { (s, l) ->
-                        FilterChip(Lock.timeout == s, { Lock.setTimeout(s) }, { Text(l) })
+                        FilterChip(Lock.timeout == s, { Lock.changeTimeout(s) }, { Text(l) })
                     }
                 }
-                ToggleRow("Scramble keypad", "The digits change places every time, so smudges and watching fingers reveal nothing.", Lock.scramble) { Lock.setScramble(it) }
-                ToggleRow("Hide in recent apps and block screenshots", "The screen is blanked in the app switcher and cannot be captured.", Lock.secure) { Lock.setSecure(it) }
+                ToggleRow("Scramble keypad", "The digits change places every time, so smudges and watching fingers reveal nothing.", Lock.scramble) { Lock.changeScramble(it) }
+                ToggleRow("Hide in recent apps and block screenshots", "The screen is blanked in the app switcher and cannot be captured.", Lock.secure) { Lock.changeSecure(it) }
                 OutlinedButton({ flow = LockFlow.CHANGE }) { Text("Change PIN") }
                 if (note.isNotBlank()) Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }

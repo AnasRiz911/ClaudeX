@@ -183,10 +183,10 @@ object Lock {
 
     fun unlock() { locked = false; leftAt = 0L }
 
-    fun setTimeout(s: Int) { d.timeout = s; save(); publish() }
-    fun setScramble(on: Boolean) { d.scramble = on; save(); publish() }
-    fun setSecure(on: Boolean) { d.secure = on; save(); publish() }
-    fun setBio(on: Boolean) {
+    fun changeTimeout(s: Int) { d.timeout = s; save(); publish() }
+    fun changeScramble(on: Boolean) { d.scramble = on; save(); publish() }
+    fun changeSecure(on: Boolean) { d.secure = on; save(); publish() }
+    fun changeBio(on: Boolean) {
         d.bio = on; save(); publish()
         if (!on) runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(BIO_ALIAS) }
     }
@@ -242,7 +242,7 @@ object Lock {
         val cipher = try {
             bioCipher()
         } catch (e: KeyPermanentlyInvalidatedException) {
-            setBio(false)
+            changeBio(false)
             onFail("Your fingerprints changed. Unlock with your PIN, then turn fingerprint on again.")
             return
         } catch (e: Exception) {
