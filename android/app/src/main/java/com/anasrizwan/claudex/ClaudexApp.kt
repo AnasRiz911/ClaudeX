@@ -12,6 +12,7 @@ class ClaudexApp : Application() {
             CrashLog.save(this, e, true)
             prev?.uncaughtException(t, e)
         }
+        Lock.init(this)
         Hub.init(this)
     }
 

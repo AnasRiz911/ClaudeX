@@ -119,6 +119,7 @@ object Updater {
 
     /** Opens the system installer for the downloaded file. Returns false if install permission is still needed. */
     fun installFile(c: Context, f: File): Boolean {
+        Lock.beginExternal()
         if (!c.packageManager.canRequestPackageInstalls()) {
             c.startActivity(
                 Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${c.packageName}"))

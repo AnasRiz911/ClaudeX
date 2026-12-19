@@ -121,6 +121,15 @@ private fun countdown(ms: Long): String {
 
 @Composable
 fun App() {
+    val actv = LocalContext.current.findFragmentActivity()
+    val sec = Lock.enabled && Lock.secure
+    SideEffect { Lock.applySecure(actv, sec) }
+    if (Lock.locked) { LockScreen(); return }
+    AppBody()
+}
+
+@Composable
+private fun AppBody() {
     var tab by remember { mutableIntStateOf(0) }
     var dir by remember { mutableIntStateOf(1) }
     var showAdd by remember { mutableStateOf(false) }
@@ -533,6 +542,7 @@ private fun SettingsScreen() {
     var msg by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Settings", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.ExtraBold)
+        LockSettingsCard()
         BackgroundSafetyCard()
         Card(shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -730,7 +740,7 @@ private fun ConfigDialog(id: String, onDismiss: () -> Unit) {
                 }
                 OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text("New step (e.g. continue)") }, minLines = 2, shape = RoundedCornerShape(20.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton({ pick.launch(arrayOf("*/*")) }, Modifier.weight(1f)) {
+                    OutlinedButton({ Lock.beginExternal(); pick.launch(arrayOf("*/*")) }, Modifier.weight(1f)) {
                         Text(if (picked.isEmpty()) "Attach files" else "${picked.size} file(s)", maxLines = 1)
                     }
                     Button({
@@ -928,10 +938,10 @@ private fun FileSheet(r: Hub.ChooserReq) {
         Column(Modifier.navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Attach to Claude", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.ExtraBold)
             FilledTonalButton(
-                { media.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+                { Lock.beginExternal(); media.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
                 Modifier.fillMaxWidth().height(56.dp), shape = CircleShape
             ) { Text("Photos and videos", fontWeight = FontWeight.SemiBold) }
-            FilledTonalButton({ files.launch(types) }, Modifier.fillMaxWidth().height(56.dp), shape = CircleShape) {
+            FilledTonalButton({ Lock.beginExternal(); files.launch(types) }, Modifier.fillMaxWidth().height(56.dp), shape = CircleShape) {
                 Text("Files and documents", fontWeight = FontWeight.SemiBold)
             }
             TextButton({ finish(emptyList()) }, Modifier.fillMaxWidth()) { Text("Cancel") }
@@ -1052,6 +1062,7 @@ private fun BatteryBanner(now: Long) {
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer
             )
             Button({
+                Lock.beginExternal()
                 runCatching {
                     ctx.startActivity(
                         android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:" + ctx.packageName))
@@ -1082,7 +1093,7 @@ private fun BackgroundSafetyCard() {
     val notif = remember(now) { androidx.core.app.NotificationManagerCompat.from(ctx).areNotificationsEnabled() }
     val exact = remember(now) { Build.VERSION.SDK_INT < 31 || ctx.getSystemService(android.app.AlarmManager::class.java).canScheduleExactAlarms() }
     val hbAge = now - Hub.heartbeat
-    fun open(i: android.content.Intent) { runCatching { ctx.startActivity(i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } }
+    fun open(i: android.content.Intent) { Lock.beginExternal(); runCatching { ctx.startActivity(i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } }
     Card(shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Background safety", fontWeight = FontWeight.Bold)

@@ -22,6 +22,19 @@ Created by **Anas Rizwan**. Legal contact: **anasrizz@proton.me**
 
 Download the latest `ClaudeX-android-X.Y.Z.apk` from [Releases](https://github.com/AnasRiz911/ClaudeX/releases) (tags `android-vX.Y.Z`) and allow installs from this source. Requires Android 8.0+ and a recent Android System WebView (110+ for separate sessions).
 
+## App lock
+
+Settings > App lock protects the app with a 6-digit PIN and, optionally, your fingerprint.
+
+- **PIN**: never stored. Only a salted PBKDF2-SHA256 hash (120,000 rounds) is kept, together with all lock settings, in one blob encrypted with an Android Keystore key (AES-256-GCM, cannot be exported). Editing the app's files does not change anything.
+- **Fingerprint**: unlocks through a separate Keystore key that only works right after a fingerprint check, and is invalidated if fingerprints are added. Your PIN always stays as the backup.
+- **Wrong PINs**: five wrong tries start a waiting time (30 s, then 1, 2, 4 min and so on, up to 1 h) that survives restarts.
+- **Scrambled keypad**: the digits change places every time. Springy Material keys.
+- **Auto-lock**: immediately, 30 s, 1, 5 or 15 min after leaving the app. Opening a file picker or a system settings screen from ClaudeX does not lock it.
+- **Hide in recent apps and block screenshots** (on by default).
+
+What it does not do: the lock guards the screen. Your Claude sign-ins stay in Android's private app storage (protected by Android), and automation, alarms and notifications keep working while locked. Notifications can show a chat title, so use the phone's own lock-screen notification setting if that matters. The Keystore key is not backed up, so a restored backup never carries a lock with it. If you forget the PIN, clear the app's data in Android settings (this signs out all accounts).
+
 ## Memory and many accounts
 
 Each loaded account is a full browser. To avoid out-of-memory crashes at most 3 stay loaded; the rest sleep (their last known status stays on the dashboard) and wake in turns about every 45 seconds. Sleeping accounts reopen on their last chat page.

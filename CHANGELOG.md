@@ -173,3 +173,9 @@
 - Accounts that are limited show "Limit reached" with a full bar, the exact reset time and how many messages it took, instead of "0 sent".
 - When Claude reports no usage window, the card now explains it using Claude's own meter thresholds (its meter only shows from 70%).
 - The Automation log no longer fills with repeated recovery and connection lines.
+
+## Android 1.10.0
+
+- App lock: 6-digit PIN with a scrambled, springy Material keypad, optional fingerprint unlock, auto-lock timeout (immediately to 15 min), brute-force waiting times, and hiding the screen in recent apps and screenshots.
+- Stored safely: the PIN is never saved, only a slow salted hash, inside a blob encrypted with a non-exportable Android Keystore key. Fingerprint uses a separate hardware-backed key.
+- Automation, alarms and the background monitor keep running while the app is locked.
